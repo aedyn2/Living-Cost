@@ -41,7 +41,7 @@ data "archive_file" "load_zip" {
 # ---------------------------------------------------------------------------
 data "aws_ssm_parameter" "supabase_db_url" {
   name            = var.supabase_db_url_param
-  with_decryption = false  # we only need the ARN; the Lambda decrypts at runtime
+  with_decryption = false # we only need the ARN; the Lambda decrypts at runtime
 }
 
 # ---------------------------------------------------------------------------

@@ -56,7 +56,9 @@ jobs:
         # -check fails the job if any .tf file isn't canonically formatted.
         # -recursive walks subdirectories (we don't have any today, but it's
         # cheap insurance against the day we do).
-        run: terraform fmt -check -recursive
+        # -diff shows exactly which lines differ so CI output is actionable.
+        # If this step fails: run `terraform fmt -recursive` locally and commit.
+        run: terraform fmt -check -recursive -diff
 
       - name: Terraform init (no backend)
         # We need init for `validate` (it pulls providers), but we don't

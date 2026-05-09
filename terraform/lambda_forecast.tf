@@ -56,8 +56,8 @@ resource "aws_lambda_function" "forecast" {
 
   environment {
     variables = {
-      DB_URL_PARAM    = var.supabase_db_url_param
-      HORIZON_MONTHS  = tostring(var.forecast_horizon_months)
+      DB_URL_PARAM   = var.supabase_db_url_param
+      HORIZON_MONTHS = tostring(var.forecast_horizon_months)
     }
   }
 
