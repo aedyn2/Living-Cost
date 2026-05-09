@@ -1,0 +1,49 @@
+###############################################################################
+# Project-wide Python tooling configuration.
+#
+# This repo doesn't ship a Python package — each Lambda is its own zip and the
+# dashboard is a script. We keep pyproject.toml anyway because:
+#   - ruff and pytest both auto-discover it.
+#   - A single tool config in version control is easier to grep than a tree
+#     of .ruff.toml / pytest.ini / setup.cfg files.
+###############################################################################
+
+[tool.ruff]
+# Match the runtime Lambdas + dashboard target. Keep this in sync with
+# build_lambda.py's --python-version flag and render.yaml's PYTHON_VERSION.
+target-version = "py312"
+line-length = 110
+
+# We don't lint these directories:
+#   build/    — Terraform's per-Lambda build output (pip install --target).
+#   .venv/    — local virtualenv.
+exclude = ["terraform/build", ".venv", "build"]
+
+[tool.ruff.lint]
+# A pragmatic baseline. Heavier rule sets (ANN, D, etc.) generate too much
+# noise on a small portfolio repo to be worth it; this set catches real bugs:
+#   E,F   — pycodestyle errors + pyflakes (undefined names, unused imports).
+#   I     — isort (deterministic import order).
+#   B     — flake8-bugbear (mutable defaults, unused loop vars, ...).
+#   UP    — pyupgrade (suggest 3.12 syntax over older equivalents).
+#   SIM   — flake8-simplify (collapse needless if/else).
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+# E501 (line too long) is disabled because line-length above already enforces
+# it via the formatter; the linter rule double-flags fenced URLs in comments.
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests legitimately use unused fixtures and bare `assert`s.
+"tests/*" = ["B011"]
+
+[tool.pytest.ini_options]
+# Sensible defaults so `pytest` from the repo root just works.
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+filterwarnings = [
+    # statsmodels emits these on small-sample fits during the AIC grid search;
+    # we suppress them in the production code already, but pytest replays them.
+    "ignore::FutureWarning",
+    "ignore::DeprecationWarning",
+]

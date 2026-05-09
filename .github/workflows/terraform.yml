@@ -1,0 +1,71 @@
+###############################################################################
+# Terraform CI — formatting + syntax validation only.
+#
+# Why no `terraform plan` or `apply`:
+#   Both need real AWS credentials. The two safe options for a portfolio repo
+#   are (a) static IAM access keys stored in GitHub Secrets — discouraged by
+#   AWS — or (b) OIDC federation, which needs a one-time IAM role bootstrap
+#   and adds ~100 lines of Terraform that this project doesn't otherwise
+#   need. We've chosen to apply infra manually from the maintainer's machine
+#   and only gate PRs on syntactic correctness here.
+#
+#   When the project gets a second contributor, the upgrade path is documented
+#   in terraform/README.md → "Future: GitHub Actions OIDC".
+###############################################################################
+
+name: Terraform
+
+on:
+  pull_request:
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform.yml"
+
+concurrency:
+  group: terraform-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: terraform
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          # Pin to a recent stable line. The required_version in main.tf is
+          # the source of truth; bump that first, then this.
+          terraform_version: "1.9.5"
+          terraform_wrapper: false
+
+      - name: Terraform fmt
+        # -check fails the job if any .tf file isn't canonically formatted.
+        # -recursive walks subdirectories (we don't have any today, but it's
+        # cheap insurance against the day we do).
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init (no backend)
+        # We need init for `validate` (it pulls providers), but we don't
+        # configure a remote backend for CI — there's no state to read.
+        # -backend=false skips backend setup entirely.
+        run: terraform init -backend=false -input=false
+
+      - name: Terraform validate
+        # Catches HCL syntax errors, missing required arguments, undefined
+        # variables, etc. Does NOT check that the plan would succeed against
+        # real AWS — that requires credentials we deliberately don't ship.
+        run: terraform validate -no-color

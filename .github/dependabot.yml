@@ -1,0 +1,55 @@
+# Dependabot configuration.
+#
+# Three ecosystems matter for this repo:
+#   - Python:    six requirements*.txt files (one per Lambda + dashboard + dev).
+#   - Terraform: pinned providers in terraform/main.tf.
+#   - Actions:   GitHub Actions versions in .github/workflows/.
+#
+# Schedule: weekly on Monday morning. Daily would generate noise (the
+# scientific Python stack releases constantly); monthly leaves security
+# patches stale too long. Monday lets the maintainer triage everything in
+# one Tuesday review window.
+#
+# Grouping: each requirements file gets its own PR so failures are isolated
+# (a numpy bump that breaks the forecast Lambda doesn't block the dashboard).
+
+version: 2
+updates:
+  # ----- Python --------------------------------------------------------------
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:00"
+      timezone: Europe/London
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "python"]
+    commit-message:
+      prefix: "deps(pip)"
+
+  # ----- Terraform providers -------------------------------------------------
+  - package-ecosystem: terraform
+    directory: "/terraform"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:00"
+      timezone: Europe/London
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "terraform"]
+    commit-message:
+      prefix: "deps(terraform)"
+
+  # ----- GitHub Actions ------------------------------------------------------
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:00"
+      timezone: Europe/London
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "ci"]
+    commit-message:
+      prefix: "deps(actions)"

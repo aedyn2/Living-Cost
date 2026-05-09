@@ -1,0 +1,58 @@
+# Render blueprint for the Living Cost dashboard.
+#
+# Drop this file at the repo root and Render's "Blueprint" deploy reads it
+# automatically — one click in the Render dashboard creates the service with
+# the right build/start commands. Without this file, you'd configure all of
+# the below manually in the UI; the YAML keeps the deployment reproducible
+# and reviewable in PRs.
+#
+# Why a Web Service (not a Static Site or Background Worker):
+#   Streamlit is an HTTP server, not pre-rendered HTML, so it needs the Web
+#   Service runtime. The free plan covers 750 hours/month of an "always on"
+#   web service that sleeps after 15 min of inactivity and cold-starts on
+#   the next request. That cold start is ~30 s — fine for a portfolio dash.
+#
+# Why the python runtime, not docker:
+#   Streamlit + plotly + pandas all have prebuilt wheels on Render's Python
+#   runtime. Going to Docker would mean shipping our own image for no win.
+#
+# Region note:
+#   "frankfurt" is Render's closest free-tier region to UK users and to the
+#   Supabase project (which we provisioned in EU). Cross-region hops add
+#   tens of ms per query — small but pointless to incur.
+
+services:
+  - type: web
+    name: living-cost-dashboard
+    runtime: python
+    plan: free
+    region: frankfurt
+    branch: main
+
+    # Render runs this once at build time. Pinning to requirements-dashboard.txt
+    # keeps the dashboard build independent of the Lambda requirements files —
+    # we don't want to drag boto3, statsmodels, or pg8000 into the dashboard
+    # dyno just because they're in another file.
+    buildCommand: pip install --upgrade pip && pip install -r requirements-dashboard.txt
+
+    # $PORT is injected by Render. --server.address=0.0.0.0 lets the Render
+    # router reach the process from outside the container; without it,
+    # Streamlit binds to localhost and the health check 502s.
+    # --server.headless=true skips the email prompt that Streamlit otherwise
+    # shows on first launch.
+    startCommand: streamlit run dashboard/app.py --server.port=$PORT --server.address=0.0.0.0 --server.headless=true
+
+    # Health check defaults to GET / which Streamlit answers happily.
+    healthCheckPath: /
+
+    # Secrets — values are NOT committed. Set them in the Render dashboard
+    # under "Environment" → "Environment Variables" before the first deploy.
+    # Marking sync: false here means render.yaml describes the variables but
+    # doesn't try to provision their values (which is what we want for keys).
+    envVars:
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: PYTHON_VERSION
+        value: "3.12.4"

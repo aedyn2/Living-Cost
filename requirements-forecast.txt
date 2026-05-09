@@ -1,0 +1,17 @@
+# Runtime dependencies bundled INTO the forecast Lambda zip.
+#
+# CONSTRAINT: AWS Lambda zip packages have a 250 MB UNZIPPED limit. The full
+# numpy + pandas + scipy + statsmodels stack is ~250 MB on its own — we squeeze
+# under the cap by aggressive pruning in build_lambda.py (see _prune_for_ml).
+#
+# If we ever exceed the cap (likely the day we add prophet, scikit-learn, or
+# pmdarima), the migration path is Lambda container images (10 GB limit).
+# The Lambda function definition itself stays similar; only the packaging
+# changes.
+#
+# pg8000: same Postgres driver as the loader — pure Python, tiny, idempotent.
+
+statsmodels>=0.14.0
+pandas>=2.2.0
+numpy>=1.26.0
+pg8000>=1.31.0

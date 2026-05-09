@@ -1,0 +1,89 @@
+###############################################################################
+# Python CI — runs ruff lint + the full pytest suite.
+#
+# What gets tested:
+#   tests/test_ingest.py        — ingestion Lambda
+#   tests/test_transformers.py  — per-dataset transformers
+#   tests/test_lambda_transform.py
+#   tests/test_loader.py        — Supabase loader
+#   tests/test_arima_model.py   — forecaster + handler
+#   tests/test_dashboard_db.py  — dashboard PostgREST helpers
+#
+# What is NOT tested in CI:
+#   - Real S3 / Lambda / Supabase. Each test mocks those (moto for S3, MagicMock
+#     for pg8000, requests for PostgREST). Hitting real AWS from CI would mean
+#     either committing creds (bad) or wiring OIDC for read-only test runs
+#     (overkill for a portfolio project that already verifies infra locally).
+#   - Terraform syntax. That's covered by terraform.yml.
+###############################################################################
+
+name: CI
+
+on:
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "terraform/**"
+      - "render.yaml"
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "terraform/**"
+      - "render.yaml"
+
+# A second push to the same PR cancels the in-flight run — saves CI minutes
+# and avoids confusing "older run finished after newer one" timelines.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+
+    # We test against the same Python version Lambda runs (3.12). A matrix
+    # would catch version drift but every Lambda + the dashboard is pinned
+    # to 3.12 already — extra runs would just slow CI.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          # Cache pip downloads keyed on every requirements file. A change to
+          # any of them invalidates the cache and triggers a clean install.
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-ingest.txt
+            requirements-transform.txt
+            requirements-load.txt
+            requirements-forecast.txt
+            requirements-dashboard.txt
+
+      - name: Install dependencies
+        # We install the union of every requirements file plus dev tooling.
+        # ruff is pinned to a specific version so a drive-by ruff release
+        # can't fail CI on its own; bumping is a deliberate Dependabot PR.
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff==0.6.9 pytest pytest-mock moto[s3] boto3
+          pip install -r requirements-ingest.txt
+          pip install -r requirements-transform.txt
+          pip install -r requirements-load.txt
+          pip install -r requirements-forecast.txt
+          pip install -r requirements-dashboard.txt
+
+      - name: Lint with ruff
+        # We deliberately don't run `ruff format --check` — formatting style is
+        # less load-bearing than lint rules, and gating PRs on it produces
+        # noisy "format-only" commits. Run `ruff format` locally if you want.
+        run: ruff check .
+
+      - name: Run tests
+        run: pytest -v

@@ -1,0 +1,12 @@
+# Runtime dependencies bundled INTO the loader Lambda zip.
+#
+# pg8000: pure-Python Postgres driver. Chosen over psycopg2-binary because:
+#   - Pure Python means no native-extension headache (no need to worry about
+#     Lambda's Linux runtime vs the build machine's OS).
+#   - ~200 KB unzipped vs psycopg2-binary's ~3 MB.
+#   - Adequate performance for our scale (a few thousand rows per upsert).
+#
+# We rely on boto3 (pre-installed in the Lambda runtime) to read the database
+# connection string from SSM Parameter Store, so it is intentionally not pinned here.
+
+pg8000>=1.31.0

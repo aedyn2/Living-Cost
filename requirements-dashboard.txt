@@ -1,0 +1,16 @@
+# Runtime dependencies for the Streamlit dashboard (deployed on Render).
+#
+# We deliberately do NOT depend on supabase-py (the official client). Reasons:
+#   - It pulls gotrue, postgrest, realtime, storage3, and httpx — ~30 MB for a
+#     read-only dashboard that only ever calls one PostgREST endpoint.
+#   - Its async/sync split changes between releases and tends to break
+#     Streamlit's threading model.
+# Plain `requests` against the PostgREST endpoint is ~50 lines and stable.
+#
+# Pinning policy: lower bounds only. Render rebuilds on every deploy; floating
+# upper bounds let us pick up Streamlit/Plotly bug fixes for free.
+
+streamlit>=1.36.0
+plotly>=5.22.0
+pandas>=2.2.0
+requests>=2.32.0

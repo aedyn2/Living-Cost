@@ -1,0 +1,13 @@
+# Runtime dependencies bundled INTO the transform Lambda zip.
+# See requirements-ingest.txt for why we keep these per-Lambda.
+#
+# pandas + numpy: the right tools for time-series wrangling.
+# openpyxl: lets pandas read .xlsx files (ONS publishes wages as Excel).
+#
+# We deliberately do NOT include pyarrow — it's ~80 MB and we write CSV.gz
+# rather than parquet for the processed outputs. Switch to parquet (and add
+# pyarrow here) if/when query performance over Athena becomes a concern.
+
+pandas>=2.2.0
+numpy>=1.26.0
+openpyxl>=3.1.0

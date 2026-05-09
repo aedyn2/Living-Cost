@@ -1,0 +1,13 @@
+# Runtime dependencies bundled INTO the ingestion Lambda zip.
+#
+# Why this file is separate from requirements.txt:
+#   - The full requirements.txt includes dev tools (pytest, moto), the dashboard
+#     (streamlit, plotly), and forecasting libraries (statsmodels, prophet) — none
+#     of which belong in a Lambda zip. Lambda has a 250 MB unzipped size limit
+#     and cold-start time scales with package size, so we ship only what we need.
+#   - boto3 and botocore are pre-installed in the AWS Lambda Python runtime,
+#     so we deliberately do NOT pin or bundle them here.
+#
+# Add a dep here only if the ingestion Lambda imports it at runtime.
+
+requests>=2.32.0
