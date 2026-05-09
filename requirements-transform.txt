@@ -8,6 +8,6 @@
 # rather than parquet for the processed outputs. Switch to parquet (and add
 # pyarrow here) if/when query performance over Athena becomes a concern.
 
-pandas>=2.2.0
+pandas>=3.0.2
 numpy>=1.26.0
 openpyxl>=3.1.0
