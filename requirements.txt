@@ -20,4 +20,4 @@ supabase>=2.4.0
 # Dev / testing only — not included in Lambda packages
 pytest>=8.2.0
 pytest-mock>=3.14.0
-moto[s3]>=5.0.0        # AWS mock for tests
+moto[s3]>=5.2.0        # AWS mock for tests
