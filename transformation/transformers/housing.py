@@ -1,9 +1,10 @@
 """
-Housing transformer — parses the UK House Price Index (HPI) CSV.
+Housing transformer — parses the UK House Price Index (HPI) dataset.
 
-UK HPI is published jointly by ONS and HM Land Registry as a single wide CSV
-with one row per (region, month). Unlike mm23 it's already in tidy-ish form,
-so the transformer mostly does column selection, type coercion, and filtering.
+As of 2026, ONS publishes the HPI as an XLSX file discovered by scraping the
+landing page (ukhousepriceindexmonthlypricestatistics). The file has one row
+per (region, month) and is already in tidy-ish form, so the transformer mostly
+does column selection, type coercion, and filtering.
 
 Real-world example (truncated):
 
@@ -13,11 +14,11 @@ Real-world example (truncated):
     ...
 
 Strategy:
-  1. Read the CSV with pandas (UTF-8).
-  2. Validate that essential columns are present.
+  1. Read the XLSX with pandas (openpyxl engine).
+  2. Validate that essential columns are present (via the alias table).
   3. Filter to a curated set of regions — the file contains hundreds of local
      authorities; we keep only nation- and region-level aggregates so the
-     processed file fits comfortably in Supabase free tier (500 MB).
+     processed data fits comfortably in Supabase free tier (500 MB).
   4. Coerce types (Date → date, numeric columns → float).
   5. Output tidy: (date, region_name, area_code, average_price, index,
      monthly_change_pct, annual_change_pct).
@@ -54,24 +55,28 @@ REGIONS_OF_INTEREST: set[str] = {
 
 
 # Column name variants we tolerate — ONS occasionally renames columns
-# (e.g. "1m%Change" vs "MonthlyChange") between releases.
+# between releases, and the XLSX version may differ from the old CSV headers.
 COLUMN_ALIASES: dict[str, list[str]] = {
-    "date": ["Date"],
-    "region_name": ["RegionName", "Region_Name"],
-    "area_code": ["AreaCode", "Area_Code"],
-    "average_price": ["AveragePrice", "Average_Price"],
-    "index": ["Index"],
-    "monthly_change_pct": ["1m%Change", "MonthlyChange", "Monthly_Change"],
-    "annual_change_pct": ["12m%Change", "AnnualChange", "Annual_Change"],
+    "date": ["Date", "date"],
+    "region_name": ["RegionName", "Region Name", "Region_Name"],
+    "area_code": ["AreaCode", "Area Code", "Area_Code"],
+    "average_price": ["AveragePrice", "Average Price", "Average_Price"],
+    "index": ["Index", "index"],
+    "monthly_change_pct": ["1m%Change", "Monthly Change%", "MonthlyChange", "Monthly_Change"],
+    "annual_change_pct": ["12m%Change", "Annual Change%", "AnnualChange", "Annual_Change"],
 }
 
 
 @register("hpi")
 def transform_housing(raw_bytes: bytes) -> TransformResult:
     try:
-        df = pd.read_csv(io.BytesIO(raw_bytes), encoding="utf-8-sig", low_memory=False)
+        df = pd.read_excel(
+            io.BytesIO(raw_bytes),
+            sheet_name=0,
+            engine="openpyxl",
+        )
     except Exception as exc:
-        raise TransformError(f"Failed to parse HPI CSV: {exc}") from exc
+        raise TransformError(f"Failed to parse HPI XLSX: {exc}") from exc
 
     if df.empty:
         raise TransformError("HPI file parsed but contains zero rows.")

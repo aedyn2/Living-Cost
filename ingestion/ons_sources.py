@@ -98,23 +98,10 @@ SOURCES: list[ONSDataset] = [
         sentinel_columns=["CDID"],
         min_rows=50,
     ),
-    ONSDataset(
-        id="energy",
-        name="Domestic Energy Prices",
-        url=(
-            "https://www.ons.gov.uk/file?uri="
-            "/economy/environmentalaccounts/datasets"
-            "/ukenvironmentalaccounts"
-            "/current/ukenvironmentalaccounts.xlsx"
-        ),
-        file_format="xlsx",
-        description=(
-            "Quarterly domestic energy price indices (gas, electricity). "
-            "Used to track household energy cost trends."
-        ),
-        sentinel_columns=[],
-        min_rows=20,
-    ),
+    # energy dataset removed 2026-05 — ONS restructured the UK Environmental
+    # Accounts URL and the old path now 404s. No transformer exists for this
+    # dataset yet. Re-add once the correct URL is confirmed and a transformer
+    # is written. Tracked in: https://github.com/your-repo/issues (TODO)
 ]
 
 # Convenience lookup by id

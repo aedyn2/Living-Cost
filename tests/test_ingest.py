@@ -19,6 +19,7 @@ from moto import mock_aws
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ingestion"))
 
 from lambda_ingest import (
+    _filename_from_url,
     download_dataset,
     handler,
     ingest_dataset,
@@ -75,6 +76,31 @@ def test_s3_key_format():
 def test_s3_key_zero_pads_month():
     jan = datetime(2024, 1, 5, tzinfo=UTC)
     assert s3_key("wages", "ewe.xlsx", jan) == "raw/wages/2024/01/ewe.xlsx"
+
+
+# ---------------------------------------------------------------------------
+# _filename_from_url
+# ---------------------------------------------------------------------------
+
+def test_filename_from_ons_query_param_url():
+    """ONS ?uri= form — the real pattern that was producing 'file'."""
+    url = (
+        "https://www.ons.gov.uk/file?uri="
+        "/economy/inflationandpriceindices/datasets/consumerpriceinflation"
+        "/current/consumerpriceinflationdetailedreferencetables.xlsx"
+    )
+    assert _filename_from_url(url, "fallback.xlsx") == "consumerpriceinflationdetailedreferencetables.xlsx"
+
+
+def test_filename_from_plain_path_url():
+    """Fallback to path-based extraction for non-ONS style URLs."""
+    url = "https://example.com/data/exports/mydata.csv"
+    assert _filename_from_url(url, "fallback.csv") == "mydata.csv"
+
+
+def test_filename_fallback_when_url_has_no_useful_path():
+    """Edge case: URL with no identifiable filename — use fallback."""
+    assert _filename_from_url("https://example.com/", "cpi.xlsx") == "cpi.xlsx"
 
 
 # ---------------------------------------------------------------------------

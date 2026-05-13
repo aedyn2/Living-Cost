@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import time
+import urllib.parse
 from datetime import UTC, datetime
 from typing import Any
 
@@ -146,6 +147,12 @@ def validate_dataset(dataset: ONSDataset, content: bytes) -> list[str]:
     if not dataset.sentinel_columns:
         return warnings
 
+    # XLSX files are binary ZIP archives — decoding them as text produces
+    # garbage and will always "miss" column names, causing false-positive
+    # warnings. Skip the text-based sentinel check for binary formats.
+    if dataset.file_format == "xlsx":
+        return warnings
+
     # Decode a chunk of the file to check for expected column headers
     try:
         sample = content[:8192].decode("utf-8", errors="ignore")
@@ -213,6 +220,35 @@ def upload_metadata(
 
 
 # ---------------------------------------------------------------------------
+# Filename extraction
+# ---------------------------------------------------------------------------
+
+def _filename_from_url(url: str, fallback: str) -> str:
+    """
+    Extract the bare filename from an ONS download URL.
+
+    ONS uses two URL patterns:
+      1. Query-param form (most datasets):
+            https://www.ons.gov.uk/file?uri=/path/to/filename.xlsx
+         The filename is the last segment of the `uri` query parameter.
+      2. Plain path form (rare / other sources):
+            https://example.com/path/to/filename.csv
+         The filename is the last segment of the URL path.
+
+    Returns `fallback` if neither pattern yields a non-empty string.
+    """
+    parsed = urllib.parse.urlparse(url)
+    qs = urllib.parse.parse_qs(parsed.query)
+    uri_path = qs.get("uri", [""])[0]
+    if uri_path:
+        name = uri_path.rstrip("/").split("/")[-1]
+        if name:
+            return name
+    name = parsed.path.rstrip("/").split("/")[-1]
+    return name if name else fallback
+
+
+# ---------------------------------------------------------------------------
 # Per-dataset orchestration
 # ---------------------------------------------------------------------------
 
@@ -237,7 +273,7 @@ def ingest_dataset(s3_client: Any, bucket: str, dataset: ONSDataset, timeout: in
         # Derive filename from whichever URL was actually used (the discovered
         # URL for landing_page_url datasets, or the static url otherwise).
         resolved_url = http_meta["url"]
-        filename = resolved_url.rstrip("/").split("?")[0].split("/")[-1] or f"{dataset.id}.{dataset.file_format}"
+        filename = _filename_from_url(resolved_url, fallback=f"{dataset.id}.{dataset.file_format}")
         key = s3_key(dataset.id, filename, now)
         content_type = _CONTENT_TYPES.get(dataset.file_format, "application/octet-stream")
 

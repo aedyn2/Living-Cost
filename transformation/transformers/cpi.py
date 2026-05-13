@@ -1,24 +1,28 @@
 """
-CPI transformer — parses ONS dataset mm23.
+CPI transformer — parses the ONS Consumer Price Inflation detailed reference tables.
 
-mm23 is a wide CSV with a small metadata block at the top followed by the data.
-Real-world example (truncated):
+As of 2026, ONS publishes this as an XLSX workbook
+(consumerpriceinflationdetailedreferencetables.xlsx) rather than the
+historical mm23.csv. The internal row structure is unchanged — the file is a
+wide spreadsheet with a small metadata block at the top followed by data rows.
 
-    "Title","CPI INDEX 00: ALL ITEMS 2015=100","CPI INDEX 01.1: FOOD 2015=100",...
-    "CDID","D7BT","D7C2",...
-    "PreUnit","","",...
-    "Unit","Index, base year = 100","Index, base year = 100",...
-    "Release date","19-03-2024","19-03-2024",...
-    "Next release","17-04-2024","17-04-2024",...
-    "1988","106.9","109.4",...
-    "1988 Q1","105.7","108.0",...
-    "1988 JAN","105.5","107.5",...
+Real-world structure (each column is an ONS series):
+
+    Row 0:  "Title",  "CPI INDEX 00: ALL ITEMS 2015=100", ...
+    Row 1:  "CDID",   "D7BT",                             ...
+    Row 2:  "PreUnit", "",                                 ...
+    Row 3:  "Unit",   "Index, base year = 100",            ...
+    Row 4:  "Release date", "19-03-2024",                  ...
+    Row 5:  "Next release", "17-04-2024",                  ...
+    Row 6:  "1988",   106.9,                               ...
+    Row 7:  "1988 Q1", 105.7,                              ...
+    Row 8:  "1988 JAN", 105.5,                             ...
     ...
 
 Strategy:
-  1. Parse the file as a list of rows (no header).
+  1. Load the first sheet with pandas (header=None) to get raw rows.
   2. Find the row whose first cell is "CDID" — its remaining cells are the
-     ONS series IDs (the stable identifiers that don't change between releases).
+     ONS series IDs (stable identifiers that don't change between releases).
   3. Find the row whose first cell is "Title" — those are the human-readable
      names (which DO occasionally change, hence we trust CDIDs).
   4. From there, every subsequent row whose first cell is a recognisable ONS
@@ -27,14 +31,13 @@ Strategy:
   6. Output tidy long-format: (date, series_id, series_name, value).
 
 Why a whitelist of series:
-  mm23 contains ~700 columns. Loading them all into Supabase free tier (500 MB)
-  is fine but wasteful — the dashboard only needs the headline series. The
-  whitelist is the explicit "what does this project surface" boundary.
+  The workbook contains ~700 columns. Loading them all into Supabase free tier
+  (500 MB) is fine but wasteful — the dashboard only needs the headline series.
+  The whitelist is the explicit "what does this project surface" boundary.
 """
 
 from __future__ import annotations
 
-import csv
 import io
 
 import pandas as pd
@@ -55,8 +58,24 @@ SERIES_OF_INTEREST: dict[str, str] = {
 
 @register("cpi")
 def transform_cpi(raw_bytes: bytes) -> TransformResult:
-    text = _decode(raw_bytes)
-    rows = list(csv.reader(io.StringIO(text)))
+    # Read the XLSX as raw rows (no header) so we can locate the CDID/Title
+    # marker rows ourselves, matching the same logic as the old CSV parser.
+    try:
+        raw_df = pd.read_excel(
+            io.BytesIO(raw_bytes),
+            sheet_name=0,
+            header=None,
+            dtype=str,          # keep everything as strings for the marker scan
+            engine="openpyxl",
+        )
+    except Exception as exc:
+        raise TransformError(f"Failed to parse CPI XLSX: {exc}") from exc
+
+    # Convert to a list-of-lists of strings (NaN → "") to match the old csv.reader interface.
+    rows = [
+        [("" if pd.isna(cell) else str(cell).strip()) for cell in row]
+        for row in raw_df.itertuples(index=False, name=None)
+    ]
 
     cdid_row_idx = _find_row(rows, marker="CDID")
     title_row_idx = _find_row(rows, marker="Title")
@@ -145,15 +164,6 @@ def transform_cpi(raw_bytes: bytes) -> TransformResult:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _decode(raw: bytes) -> str:
-    """ONS publishes mm23 as UTF-8 (sometimes with a BOM). Tolerate both."""
-    try:
-        return raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        # Last-ditch fallback — replace bad bytes rather than crash.
-        return raw.decode("utf-8", errors="replace")
-
 
 def _find_row(rows: list[list[str]], marker: str) -> int | None:
     """Return the index of the first row whose first cell equals `marker`."""

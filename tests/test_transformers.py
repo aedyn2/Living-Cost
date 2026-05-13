@@ -62,31 +62,35 @@ class TestParseOnsPeriod:
 # CPI transformer
 # ---------------------------------------------------------------------------
 
-def _make_mm23_csv(*, include_target_cdid: bool = True) -> bytes:
-    """Build a minimal mm23-shaped CSV. D7BT and D7G7 are SERIES_OF_INTEREST."""
+def _make_mm23_xlsx(*, include_target_cdid: bool = True) -> bytes:
+    """Build a minimal mm23-shaped XLSX. D7BT and D7G7 are SERIES_OF_INTEREST."""
     col1 = "D7BT" if include_target_cdid else "ZZZZ"
     col2 = "D7G7" if include_target_cdid else "YYYY"
-    rows = [
-        '"Title","CPI INDEX 00: ALL ITEMS 2015=100","CPI ENERGY"',
-        f'"CDID","{col1}","{col2}"',
-        '"PreUnit","",""',
-        '"Unit","Index, base year = 100","Index"',
-        '"Release date","19-03-2024","19-03-2024"',
-        '"Next release","17-04-2024","17-04-2024"',
-        '"1988","106.9","109.4"',
-        '"1988 Q1","105.7","108.0"',
-        '"1988 JAN","105.5","107.5"',
-        '"1988 FEB","105.7","107.8"',
-        '"2024 JAN","132.6","145.0"',
-        '"2024 FEB","",""',  # not-yet-published — should be skipped
-        '"2024 MAR","..","..."',  # ONS footnote markers — should be skipped
+    data = [
+        ["Title", "CPI INDEX 00: ALL ITEMS 2015=100", "CPI ENERGY"],
+        ["CDID", col1, col2],
+        ["PreUnit", "", ""],
+        ["Unit", "Index, base year = 100", "Index"],
+        ["Release date", "19-03-2024", "19-03-2024"],
+        ["Next release", "17-04-2024", "17-04-2024"],
+        ["1988", 106.9, 109.4],
+        ["1988 Q1", 105.7, 108.0],
+        ["1988 JAN", 105.5, 107.5],
+        ["1988 FEB", 105.7, 107.8],
+        ["2024 JAN", 132.6, 145.0],
+        ["2024 FEB", None, None],   # not-yet-published — should be skipped
+        ["2024 MAR", "..", "..."],  # ONS footnote markers — should be skipped
     ]
-    return ("\n".join(rows)).encode("utf-8")
+    df = pd.DataFrame(data)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, sheet_name="Sheet1", header=False, index=False)
+    return buf.getvalue()
 
 
 class TestCPI:
     def test_extracts_monthly_only(self):
-        result = REGISTRY["cpi"](_make_mm23_csv())
+        result = REGISTRY["cpi"](_make_mm23_xlsx())
         df = result.dataframe
 
         # Should include 1988 JAN, 1988 FEB, 2024 JAN — three rows for D7BT.
@@ -100,7 +104,7 @@ class TestCPI:
         }
 
     def test_filters_to_series_of_interest(self):
-        result = REGISTRY["cpi"](_make_mm23_csv())
+        result = REGISTRY["cpi"](_make_mm23_xlsx())
         # Only the SERIES_OF_INTEREST CDIDs we put in the file should appear.
         # D7BT is in the file & whitelist → present.
         # D7G7 is in the file & whitelist → present.
@@ -110,67 +114,85 @@ class TestCPI:
 
     def test_raises_when_no_target_series_present(self):
         with pytest.raises(TransformError, match="None of the SERIES_OF_INTEREST"):
-            REGISTRY["cpi"](_make_mm23_csv(include_target_cdid=False))
+            REGISTRY["cpi"](_make_mm23_xlsx(include_target_cdid=False))
 
     def test_raises_when_cdid_row_missing(self):
-        bad = b'"Title","Foo"\n"1988 JAN","100"\n'
+        # An XLSX with only a Title row but no CDID row.
+        data = [["Title", "Foo"], ["1988 JAN", 100.0]]
+        df = pd.DataFrame(data)
+        buf = io.BytesIO()
+        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+            df.to_excel(writer, sheet_name="Sheet1", header=False, index=False)
         with pytest.raises(TransformError, match="missing CDID"):
-            REGISTRY["cpi"](bad)
+            REGISTRY["cpi"](buf.getvalue())
 
-    def test_handles_utf8_bom(self):
-        bom = b"\xef\xbb\xbf"
-        csv = bom + _make_mm23_csv()
-        # Should parse without raising — BOM is a common ONS quirk.
-        result = REGISTRY["cpi"](csv)
-        assert result.row_count > 0
+    def test_raises_on_invalid_file(self):
+        # Passing random bytes (not a valid XLSX) should raise TransformError.
+        with pytest.raises(TransformError, match="Failed to parse CPI XLSX"):
+            REGISTRY["cpi"](b"not an xlsx file")
 
 
 # ---------------------------------------------------------------------------
 # Housing transformer
 # ---------------------------------------------------------------------------
 
-def _make_hpi_csv() -> bytes:
-    """Build a minimal HPI-shaped CSV with one region of interest + one to filter out."""
+def _make_hpi_xlsx(*, use_alias_columns: bool = False) -> bytes:
+    """Build a minimal HPI-shaped XLSX with one region of interest + one to filter out."""
+    if use_alias_columns:
+        header = ["Date", "Region_Name", "Area_Code", "Average_Price", "Index", "MonthlyChange", "AnnualChange"]
+    else:
+        header = ["Date", "RegionName", "AreaCode", "AveragePrice", "Index", "1m%Change", "12m%Change"]
     rows = [
-        "Date,RegionName,AreaCode,AveragePrice,Index,1m%Change,12m%Change",
-        "01/01/2024,United Kingdom,K02000001,285000,150.5,0.5,3.2",
-        "01/02/2024,United Kingdom,K02000001,286000,151.0,0.4,3.1",
+        header,
+        ["01/01/2024", "United Kingdom", "K02000001", 285000, 150.5, 0.5, 3.2],
+        ["01/02/2024", "United Kingdom", "K02000001", 286000, 151.0, 0.4, 3.1],
         # A local-authority row that should be filtered out
-        "01/01/2024,Westminster,E09000033,950000,200.1,1.2,5.5",
+        ["01/01/2024", "Westminster", "E09000033", 950000, 200.1, 1.2, 5.5],
         # An invalid date — should be dropped with a warning, not crash
-        "garbage,United Kingdom,K02000001,287000,151.5,0.5,3.0",
+        ["garbage", "United Kingdom", "K02000001", 287000, 151.5, 0.5, 3.0],
     ]
-    return ("\n".join(rows)).encode("utf-8")
+    df = pd.DataFrame(rows[1:], columns=rows[0])
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, sheet_name="Sheet1", index=False)
+    return buf.getvalue()
+
+
+def _make_hpi_xlsx_missing_columns() -> bytes:
+    """HPI XLSX with only Date and RegionName — missing all required numeric columns."""
+    df = pd.DataFrame([["01/01/2024", "UK"]], columns=["Date", "RegionName"])
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df.to_excel(writer, sheet_name="Sheet1", index=False)
+    return buf.getvalue()
 
 
 class TestHousing:
     def test_filters_to_regions_of_interest(self):
-        result = REGISTRY["hpi"](_make_hpi_csv())
+        result = REGISTRY["hpi"](_make_hpi_xlsx())
         # Westminster is a local authority → filtered out.
         assert "Westminster" not in result.dataframe["region_name"].values
         # United Kingdom is in REGIONS_OF_INTEREST → kept.
         assert "United Kingdom" in result.dataframe["region_name"].values
 
     def test_drops_invalid_dates_with_warning(self):
-        result = REGISTRY["hpi"](_make_hpi_csv())
+        result = REGISTRY["hpi"](_make_hpi_xlsx())
         assert any("unparseable dates" in w for w in result.warnings)
         # Should have 2 valid UK rows (the garbage-date row was dropped).
         uk = result.dataframe[result.dataframe["region_name"] == "United Kingdom"]
         assert len(uk) == 2
 
     def test_raises_on_missing_required_columns(self):
-        bad = b"Date,RegionName\n01/01/2024,UK\n"
         with pytest.raises(TransformError, match="missing required columns"):
-            REGISTRY["hpi"](bad)
+            REGISTRY["hpi"](_make_hpi_xlsx_missing_columns())
 
     def test_tolerates_column_aliases(self):
-        # Use the alternative column-name set (e.g. underscores instead of camelCase)
-        rows = [
-            "Date,Region_Name,Area_Code,Average_Price,Index,MonthlyChange,AnnualChange",
-            "01/01/2024,United Kingdom,K02000001,285000,150.5,0.5,3.2",
-        ]
-        result = REGISTRY["hpi"](("\n".join(rows)).encode("utf-8"))
-        assert len(result.dataframe) == 1
+        # Use underscore-form column names — should resolve via COLUMN_ALIASES.
+        # The alias fixture includes the same rows as the default fixture (some of
+        # which are filtered or dropped), so we just assert parsing succeeded.
+        result = REGISTRY["hpi"](_make_hpi_xlsx(use_alias_columns=True))
+        assert result.row_count > 0
+        assert "region_name" in result.dataframe.columns
 
 
 # ---------------------------------------------------------------------------
