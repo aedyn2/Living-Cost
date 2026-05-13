@@ -46,18 +46,60 @@ def _log(level: str, msg: str, **kwargs: Any) -> None:
 # Download
 # ---------------------------------------------------------------------------
 
+def _discover_download_url(dataset: ONSDataset, timeout: int) -> str:
+    """
+    Scrape the ONS landing page to find the current data file download URL.
+
+    Used for datasets where ONS publishes under dated sub-paths (e.g. HPI),
+    making a stable /current/ URL impossible. We fetch the landing page HTML
+    and return the first link that looks like an ONS file download.
+
+    Raises ValueError if no suitable link is found.
+    """
+    import re as _re
+
+    _log("info", "Discovering download URL from landing page",
+         dataset_id=dataset.id, landing_page=dataset.landing_page_url)
+
+    response = requests.get(dataset.landing_page_url, timeout=timeout)
+    response.raise_for_status()
+
+    html = response.text
+    # ONS file download links follow the pattern /file?uri=/.../.xlsx or .csv
+    pattern = _re.compile(r'href="(/file\?uri=[^"]+\.(?:xlsx|csv))"', _re.IGNORECASE)
+    matches = pattern.findall(html)
+
+    if not matches:
+        raise ValueError(
+            f"Could not find a download link on the ONS landing page for '{dataset.id}'. "
+            f"Check {dataset.landing_page_url} manually and update ons_sources.py."
+        )
+
+    # First match is the most recent release (ONS lists newest first)
+    relative = matches[0]
+    url = f"https://www.ons.gov.uk{relative}"
+    _log("info", "Discovered download URL", dataset_id=dataset.id, url=url)
+    return url
+
+
 def download_dataset(dataset: ONSDataset, timeout: int) -> tuple[bytes, dict]:
     """
     Fetch a single ONS dataset URL.
+
+    If the dataset has a `landing_page_url` (ONS uses dated sub-paths), we
+    first scrape that page to discover the current file URL. Otherwise we use
+    the stable `url` directly.
 
     Returns (file_bytes, http_metadata).
     Raises requests.HTTPError on non-2xx status.
     ONS sometimes returns 200 with an HTML error page — we detect that below.
     """
-    _log("info", "Downloading dataset", dataset_id=dataset.id, url=dataset.url)
+    url = _discover_download_url(dataset, timeout) if dataset.landing_page_url else dataset.url
+
+    _log("info", "Downloading dataset", dataset_id=dataset.id, url=url)
 
     start = time.monotonic()
-    response = requests.get(dataset.url, timeout=timeout, stream=True)
+    response = requests.get(url, timeout=timeout, stream=True)
     response.raise_for_status()
 
     content = response.content
@@ -73,7 +115,7 @@ def download_dataset(dataset: ONSDataset, timeout: int) -> tuple[bytes, dict]:
         )
 
     http_meta = {
-        "url": dataset.url,
+        "url": url,
         "status_code": response.status_code,
         "content_type": content_type,
         "content_length_bytes": len(content),
@@ -192,7 +234,10 @@ def ingest_dataset(s3_client: Any, bucket: str, dataset: ONSDataset, timeout: in
         for w in warnings:
             _log("warning", w, dataset_id=dataset.id)
 
-        filename = dataset.url.rstrip("/").split("?")[0].split("/")[-1]
+        # Derive filename from whichever URL was actually used (the discovered
+        # URL for landing_page_url datasets, or the static url otherwise).
+        resolved_url = http_meta["url"]
+        filename = resolved_url.rstrip("/").split("?")[0].split("/")[-1] or f"{dataset.id}.{dataset.file_format}"
         key = s3_key(dataset.id, filename, now)
         content_type = _CONTENT_TYPES.get(dataset.file_format, "application/octet-stream")
 

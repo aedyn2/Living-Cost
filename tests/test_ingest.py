@@ -228,7 +228,13 @@ def test_ingest_dataset_continues_after_error(mock_s3):
 def test_all_sources_have_required_fields():
     for ds in SOURCES:
         assert ds.id, f"Dataset missing id: {ds}"
-        assert ds.url.startswith("https://"), f"Non-HTTPS URL for {ds.id}"
+        # Each dataset must supply either a direct url or a landing_page_url
+        # to scrape — but not neither.
+        has_url = ds.url.startswith("https://")
+        has_landing = ds.landing_page_url.startswith("https://")
+        assert has_url or has_landing, (
+            f"Dataset '{ds.id}' must have either url or landing_page_url set to an https:// address"
+        )
         assert ds.file_format in ("csv", "xlsx"), f"Unknown format for {ds.id}"
         assert ds.min_rows > 0, f"min_rows must be positive for {ds.id}"
 
