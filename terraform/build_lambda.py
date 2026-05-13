@@ -101,8 +101,18 @@ def build(function_name: str) -> None:
     # 4. Strip cache files installed by pip — saves ~30-50% on zip size.
     for cache_dir in build_dir.rglob("__pycache__"):
         shutil.rmtree(cache_dir, ignore_errors=True)
+
+    # Remove .dist-info directories EXCEPT for packages that read their own
+    # metadata at import time via importlib.metadata. Stripping those causes
+    # a PackageNotFoundError on cold start before the handler even runs.
+    # Known runtime metadata readers in this project:
+    #   scramp — pg8000's SCRAM authentication dependency reads its version
+    #            via importlib.metadata.version("scramp") at import time.
+    _PRESERVE_DIST_INFO: frozenset[str] = frozenset({"scramp"})
     for dist_info in build_dir.rglob("*.dist-info"):
-        shutil.rmtree(dist_info, ignore_errors=True)
+        pkg_name = dist_info.name.split("-")[0].lower().replace("_", "-")
+        if pkg_name not in _PRESERVE_DIST_INFO:
+            shutil.rmtree(dist_info, ignore_errors=True)
 
     # 5. ML-package pruning. Only the forecast function carries the heavy
     #    statsmodels/scipy stack, and only it threatens Lambda's 250 MB cap.
