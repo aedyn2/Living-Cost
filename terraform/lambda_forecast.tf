@@ -38,13 +38,34 @@ data "archive_file" "forecast_zip" {
 }
 
 # ---------------------------------------------------------------------------
+# 1b. Upload zip to S3
+#
+# The forecast zip is ~67 MB — above the 50 MB direct-upload limit for
+# Lambda's CreateFunction API. Uploading via S3 has no such limit (the
+# unzipped 250 MB cap still applies, which _prune_for_ml() handles).
+# ---------------------------------------------------------------------------
+resource "aws_s3_object" "forecast_zip" {
+  bucket = aws_s3_bucket.raw.id
+  key    = "lambda-zips/forecast.zip"
+  source = data.archive_file.forecast_zip.output_path
+  etag   = data.archive_file.forecast_zip.output_md5
+
+  # Lambda zips are internal build artefacts — no need for versioning or
+  # public-access checks (the bucket already blocks all public access).
+}
+
+# ---------------------------------------------------------------------------
 # 2. The Lambda
 # ---------------------------------------------------------------------------
 resource "aws_lambda_function" "forecast" {
   function_name = "${var.project_name}-forecast-${var.environment}"
   description   = "Fits ARIMA models on Supabase observations and writes forecasts back."
 
-  filename         = data.archive_file.forecast_zip.output_path
+  # S3-sourced deployment — required because the zip exceeds the 50 MB
+  # direct-upload limit. source_code_hash still triggers an update whenever
+  # the zip contents change, just as filename/source_code_hash would.
+  s3_bucket        = aws_s3_bucket.raw.id
+  s3_key           = aws_s3_object.forecast_zip.key
   source_code_hash = data.archive_file.forecast_zip.output_base64sha256
 
   role    = aws_iam_role.forecast.arn
