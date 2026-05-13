@@ -7,6 +7,7 @@ in test_transformers.py.
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import sys
 from datetime import UTC
@@ -14,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import boto3
+import pandas as pd
 import pytest
 from moto import mock_aws
 
@@ -87,23 +89,30 @@ class TestParseDatasetId:
 # process_one — end-to-end with mocked S3
 # ---------------------------------------------------------------------------
 
-def _make_mm23_csv() -> bytes:
-    rows = [
-        '"Title","CPI INDEX 00: ALL ITEMS"',
-        '"CDID","D7BT"',
-        '"PreUnit",""',
-        '"Unit","Index"',
-        '"Release date","19-03-2024"',
-        '"Next release","17-04-2024"',
-        '"2024 JAN","132.6"',
-        '"2024 FEB","133.0"',
+_CPI_RAW_KEY = "raw/cpi/2024/03/consumerpriceinflationdetailedreferencetables.xlsx"
+
+
+def _make_mm23_xlsx() -> bytes:
+    """Build a minimal mm23-shaped XLSX matching the format cpi.py expects."""
+    data = [
+        ["Title", "CPI INDEX 00: ALL ITEMS"],
+        ["CDID", "D7BT"],
+        ["PreUnit", ""],
+        ["Unit", "Index"],
+        ["Release date", "19-03-2024"],
+        ["Next release", "17-04-2024"],
+        ["2024 JAN", 132.6],
+        ["2024 FEB", 133.0],
     ]
-    return ("\n".join(rows)).encode("utf-8")
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        pd.DataFrame(data).to_excel(writer, sheet_name="Sheet1", header=False, index=False)
+    return buf.getvalue()
 
 
 @pytest.fixture
 def mock_s3_with_raw():
-    """S3 bucket pre-loaded with a synthetic raw mm23 file."""
+    """S3 bucket pre-loaded with a synthetic raw CPI XLSX file."""
     with mock_aws():
         client = boto3.client("s3", region_name="eu-west-2")
         client.create_bucket(
@@ -112,8 +121,8 @@ def mock_s3_with_raw():
         )
         client.put_object(
             Bucket=FAKE_BUCKET,
-            Key="raw/cpi/2024/03/mm23.csv",
-            Body=_make_mm23_csv(),
+            Key=_CPI_RAW_KEY,
+            Body=_make_mm23_xlsx(),
         )
         yield client
 
@@ -122,7 +131,7 @@ def test_process_one_writes_processed_and_metadata(mock_s3_with_raw):
     from datetime import datetime
     now = datetime(2024, 3, 25, tzinfo=UTC)
 
-    result = process_one(mock_s3_with_raw, FAKE_BUCKET, "raw/cpi/2024/03/mm23.csv", now)
+    result = process_one(mock_s3_with_raw, FAKE_BUCKET, _CPI_RAW_KEY, now)
 
     assert result["status"] == "success"
     assert result["dataset_id"] == "cpi"
@@ -143,7 +152,7 @@ def test_process_one_writes_processed_and_metadata(mock_s3_with_raw):
     )
     meta_dict = json.loads(meta["Body"].read())
     assert meta_dict["dataset_id"] == "cpi"
-    assert meta_dict["raw_s3_key"] == "raw/cpi/2024/03/mm23.csv"
+    assert meta_dict["raw_s3_key"] == _CPI_RAW_KEY
     assert meta_dict["row_count"] > 0
 
 
@@ -172,7 +181,7 @@ def test_handler_processes_s3_event(mock_s3_with_raw):
         "Records": [{
             "s3": {
                 "bucket": {"name": FAKE_BUCKET},
-                "object": {"key": "raw/cpi/2024/03/mm23.csv"},
+                "object": {"key": _CPI_RAW_KEY},
             },
         }],
     }
