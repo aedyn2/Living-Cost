@@ -112,7 +112,7 @@ def build(function_name: str) -> None:
     _prune_for_ml(build_dir)
 
     size_mb = _dir_size_mb(build_dir)
-    print(f"[build_lambda:{function_name}] Build complete → {build_dir} ({size_mb:.1f} MB)", flush=True)
+    print(f"[build_lambda:{function_name}] Build complete -> {build_dir} ({size_mb:.1f} MB)", flush=True)
     if size_mb > 240:
         print(
             f"[build_lambda:{function_name}] WARNING: build is {size_mb:.1f} MB. "
