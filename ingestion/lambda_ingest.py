@@ -87,14 +87,18 @@ def download_dataset(dataset: ONSDataset, timeout: int) -> tuple[bytes, dict]:
     """
     Fetch a single ONS dataset URL.
 
-    If the dataset has a `landing_page_url` (ONS uses dated sub-paths), we
-    first scrape that page to discover the current file URL. Otherwise we use
-    the stable `url` directly.
+    Three modes, tried in order:
+      1. series_ids set → download each CDID individually via the ONS generator
+         and merge into a single mm23-style CSV (see _download_multi_series).
+      2. landing_page_url set → scrape the page to find the current file URL.
+      3. url set → fetch directly.
 
     Returns (file_bytes, http_metadata).
     Raises requests.HTTPError on non-2xx status.
-    ONS sometimes returns 200 with an HTML error page — we detect that below.
     """
+    if dataset.series_ids:
+        return _download_multi_series(dataset, timeout)
+
     url = _discover_download_url(dataset, timeout) if dataset.landing_page_url else dataset.url
 
     _log("info", "Downloading dataset", dataset_id=dataset.id, url=url)
@@ -107,7 +111,6 @@ def download_dataset(dataset: ONSDataset, timeout: int) -> tuple[bytes, dict]:
     elapsed = round(time.monotonic() - start, 2)
 
     # ONS occasionally returns an HTML "service unavailable" page with a 200 status.
-    # Detect it by checking the content type and sniffing for HTML.
     content_type = response.headers.get("Content-Type", "")
     if "text/html" in content_type or content[:5] == b"<html":
         raise ValueError(
@@ -127,6 +130,105 @@ def download_dataset(dataset: ONSDataset, timeout: int) -> tuple[bytes, dict]:
 
     _log("info", "Download complete", dataset_id=dataset.id, **http_meta)
     return content, http_meta
+
+
+def _download_multi_series(dataset: ONSDataset, timeout: int) -> tuple[bytes, dict]:
+    """
+    Download one CSV per CDID from the ONS time series generator and merge
+    them side-by-side into a single mm23-style multi-column CSV.
+
+    ONS stopped providing mm23.csv as a bulk flat-file download (2026).
+    The generator still serves individual series at stable URLs, so we fetch
+    each one and stitch them together, reproducing the mm23 column structure
+    that the CPI transformer already knows how to parse.
+    """
+    import csv as _csv
+    import io as _io
+
+    # Header rows we preserve in the combined output (in this order).
+    HEADER_FIELDS = (
+        "Title", "CDID", "Source dataset ID",
+        "PreUnit", "Unit", "Release date", "Next release", "Important notes",
+    )
+
+    # {cdid: {field: value}} for header rows
+    series_headers: dict[str, dict[str, str]] = {}
+    # {cdid: {period_label: value}} for data rows
+    series_data: dict[str, dict[str, str]] = {}
+    # All period labels seen, preserving the order from the first series.
+    period_order: list[str] = []
+    period_seen: set[str] = set()
+
+    first_meta: dict = {}
+    total_bytes = 0
+    start = time.monotonic()
+
+    for cdid in dataset.series_ids:
+        url = dataset.series_base_url.format(cdid=cdid.lower())
+        _log("info", "Downloading series", dataset_id=dataset.id, cdid=cdid, url=url)
+
+        resp = requests.get(url, timeout=timeout, stream=True)
+        resp.raise_for_status()
+        content = resp.content
+        total_bytes += len(content)
+
+        ct = resp.headers.get("Content-Type", "")
+        if "text/html" in ct or content[:5] == b"<html":
+            raise ValueError(f"ONS returned HTML for series {cdid} of '{dataset.id}'.")
+
+        if not first_meta:
+            first_meta = {
+                "url": url,
+                "status_code": resp.status_code,
+                "content_type": ct,
+                "etag": resp.headers.get("ETag"),
+                "last_modified": resp.headers.get("Last-Modified"),
+            }
+
+        text = content.decode("utf-8-sig")
+        rows = list(_csv.reader(_io.StringIO(text)))
+
+        headers: dict[str, str] = {}
+        data: dict[str, str] = {}
+        for row in rows:
+            if not row:
+                continue
+            key = row[0].strip()
+            val = row[1].strip() if len(row) > 1 else ""
+            if key in HEADER_FIELDS:
+                headers[key] = val
+            elif key:
+                data[key] = val
+                if key not in period_seen:
+                    period_seen.add(key)
+                    period_order.append(key)
+
+        series_headers[cdid] = headers
+        series_data[cdid] = data
+
+    # Build combined multi-column CSV matching mm23 layout.
+    buf = _io.StringIO()
+    writer = _csv.writer(buf, quoting=_csv.QUOTE_ALL)
+
+    for field in HEADER_FIELDS:
+        writer.writerow([field] + [series_headers.get(c, {}).get(field, "") for c in dataset.series_ids])
+
+    for period in period_order:
+        writer.writerow([period] + [series_data[c].get(period, "") for c in dataset.series_ids])
+
+    combined = buf.getvalue().encode("utf-8")
+    elapsed = round(time.monotonic() - start, 2)
+
+    http_meta = {
+        **first_meta,
+        "content_length_bytes": total_bytes,
+        "download_elapsed_seconds": elapsed,
+        "series_count": len(dataset.series_ids),
+    }
+
+    _log("info", "Multi-series download complete", dataset_id=dataset.id,
+         series=dataset.series_ids, total_bytes=total_bytes, elapsed=elapsed)
+    return combined, http_meta
 
 
 # ---------------------------------------------------------------------------
@@ -270,10 +372,15 @@ def ingest_dataset(s3_client: Any, bucket: str, dataset: ONSDataset, timeout: in
         for w in warnings:
             _log("warning", w, dataset_id=dataset.id)
 
-        # Derive filename from whichever URL was actually used (the discovered
-        # URL for landing_page_url datasets, or the static url otherwise).
-        resolved_url = http_meta["url"]
-        filename = _filename_from_url(resolved_url, fallback=f"{dataset.id}.{dataset.file_format}")
+        # Derive filename. For multi-series downloads the "url" in http_meta is
+        # a generator URL whose path yields "mm23" (no extension) — use the
+        # dataset id as the filename instead. For single-file downloads, extract
+        # from the URL (handles the ONS ?uri= query-param pattern).
+        if dataset.series_ids:
+            filename = f"{dataset.id}.{dataset.file_format}"
+        else:
+            resolved_url = http_meta["url"]
+            filename = _filename_from_url(resolved_url, fallback=f"{dataset.id}.{dataset.file_format}")
         key = s3_key(dataset.id, filename, now)
         content_type = _CONTENT_TYPES.get(dataset.file_format, "application/octet-stream")
 

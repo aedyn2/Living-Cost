@@ -1,43 +1,39 @@
 """
-CPI transformer — parses the ONS Consumer Price Inflation detailed reference tables.
+CPI transformer — parses a combined mm23-style CSV assembled by the ingest Lambda.
 
-As of 2026, ONS publishes this as an XLSX workbook
-(consumerpriceinflationdetailedreferencetables.xlsx) rather than the
-historical mm23.csv. The internal row structure is unchanged — the file is a
-wide spreadsheet with a small metadata block at the top followed by data rows.
+ONS stopped providing mm23.csv as a bulk flat-file download in 2026. The ingest
+Lambda now fetches each headline series individually from the ONS time series
+generator endpoint and stitches them into a single multi-column CSV with the
+same row structure as mm23. This transformer handles that format.
 
 Real-world structure (each column is an ONS series):
 
-    Row 0:  "Title",  "CPI INDEX 00: ALL ITEMS 2015=100", ...
-    Row 1:  "CDID",   "D7BT",                             ...
-    Row 2:  "PreUnit", "",                                 ...
-    Row 3:  "Unit",   "Index, base year = 100",            ...
-    Row 4:  "Release date", "19-03-2024",                  ...
-    Row 5:  "Next release", "17-04-2024",                  ...
-    Row 6:  "1988",   106.9,                               ...
-    Row 7:  "1988 Q1", 105.7,                              ...
-    Row 8:  "1988 JAN", 105.5,                             ...
+    "Title","CPI INDEX 00: ALL ITEMS 2015=100","CPIH ALL ITEMS INDEX 2015=100",...
+    "CDID","D7BT","L55O",...
+    "PreUnit","","",...
+    "Unit","Index, base year = 100","Index, base year = 100",...
+    "Release date","22-04-2026","22-04-2026",...
+    "Next release","20 May 2026","20 May 2026",...
+    "Important notes","",...
+    "1989","5.2","...",...
+    "1989 JAN","5.0","...",...
     ...
 
 Strategy:
-  1. Load the first sheet with pandas (header=None) to get raw rows.
+  1. Parse the CSV as a list of rows (no header).
   2. Find the row whose first cell is "CDID" — its remaining cells are the
      ONS series IDs (stable identifiers that don't change between releases).
   3. Find the row whose first cell is "Title" — those are the human-readable
      names (which DO occasionally change, hence we trust CDIDs).
-  4. From there, every subsequent row whose first cell is a recognisable ONS
-     period label (e.g. "1988 JAN") is a data row.
+  4. From there, every row whose first cell is a recognisable ONS period label
+     (e.g. "1989 JAN") is a data row.
   5. Filter to monthly rows only and to the SERIES_OF_INTEREST whitelist.
   6. Output tidy long-format: (date, series_id, series_name, value).
-
-Why a whitelist of series:
-  The workbook contains ~700 columns. Loading them all into Supabase free tier
-  (500 MB) is fine but wasteful — the dashboard only needs the headline series.
-  The whitelist is the explicit "what does this project surface" boundary.
 """
 
 from __future__ import annotations
 
+import csv
 import io
 
 import pandas as pd
@@ -58,29 +54,8 @@ SERIES_OF_INTEREST: dict[str, str] = {
 
 @register("cpi")
 def transform_cpi(raw_bytes: bytes) -> TransformResult:
-    # The ONS XLSX has multiple sheets (contents page, data sheets, notes).
-    # Read all sheets and find the one that contains the CDID marker row.
-    try:
-        all_sheets: dict[str, pd.DataFrame] = pd.read_excel(
-            io.BytesIO(raw_bytes),
-            sheet_name=None,    # read every sheet
-            header=None,
-            dtype=str,
-            engine="openpyxl",
-        )
-    except Exception as exc:
-        raise TransformError(f"Failed to parse CPI XLSX: {exc}") from exc
-
-    # Search sheets in order for one that contains a "CDID" row.
-    rows: list[list[str]] = []
-    for sheet_df in all_sheets.values():
-        candidate = [
-            [("" if pd.isna(cell) else str(cell).strip()) for cell in row]
-            for row in sheet_df.itertuples(index=False, name=None)
-        ]
-        if _find_row(candidate, marker="CDID") is not None:
-            rows = candidate
-            break
+    text = _decode(raw_bytes)
+    rows = list(csv.reader(io.StringIO(text)))
 
     cdid_row_idx = _find_row(rows, marker="CDID")
     title_row_idx = _find_row(rows, marker="Title")
@@ -169,6 +144,14 @@ def transform_cpi(raw_bytes: bytes) -> TransformResult:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _decode(raw: bytes) -> str:
+    """The combined CSV is UTF-8 (sometimes with a BOM). Tolerate both."""
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("utf-8", errors="replace")
+
 
 def _find_row(rows: list[list[str]], marker: str) -> int | None:
     """Return the index of the first row whose first cell equals `marker`."""

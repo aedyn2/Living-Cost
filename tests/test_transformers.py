@@ -62,35 +62,33 @@ class TestParseOnsPeriod:
 # CPI transformer
 # ---------------------------------------------------------------------------
 
-def _make_mm23_xlsx(*, include_target_cdid: bool = True) -> bytes:
-    """Build a minimal mm23-shaped XLSX. D7BT and D7G7 are SERIES_OF_INTEREST."""
+def _make_mm23_csv(*, include_target_cdid: bool = True) -> bytes:
+    """Build a minimal mm23-style combined CSV. D7BT and D7G7 are SERIES_OF_INTEREST."""
     col1 = "D7BT" if include_target_cdid else "ZZZZ"
     col2 = "D7G7" if include_target_cdid else "YYYY"
-    data = [
-        ["Title", "CPI INDEX 00: ALL ITEMS 2015=100", "CPI ENERGY"],
-        ["CDID", col1, col2],
-        ["PreUnit", "", ""],
-        ["Unit", "Index, base year = 100", "Index"],
-        ["Release date", "19-03-2024", "19-03-2024"],
-        ["Next release", "17-04-2024", "17-04-2024"],
-        ["1988", 106.9, 109.4],
-        ["1988 Q1", 105.7, 108.0],
-        ["1988 JAN", 105.5, 107.5],
-        ["1988 FEB", 105.7, 107.8],
-        ["2024 JAN", 132.6, 145.0],
-        ["2024 FEB", None, None],   # not-yet-published — should be skipped
-        ["2024 MAR", "..", "..."],  # ONS footnote markers — should be skipped
+    rows = [
+        '"Title","CPI INDEX 00: ALL ITEMS 2015=100","CPI ENERGY"',
+        f'"CDID","{col1}","{col2}"',
+        '"Source dataset ID","MM23","MM23"',
+        '"PreUnit","",""',
+        '"Unit","Index, base year = 100","Index"',
+        '"Release date","22-04-2026","22-04-2026"',
+        '"Next release","20 May 2026","20 May 2026"',
+        '"Important notes",""',
+        '"1988","106.9","109.4"',
+        '"1988 Q1","105.7","108.0"',
+        '"1988 JAN","105.5","107.5"',
+        '"1988 FEB","105.7","107.8"',
+        '"2024 JAN","132.6","145.0"',
+        '"2024 FEB","",""',   # not-yet-published — should be skipped
+        '"2024 MAR","..","..."',  # ONS footnote markers — should be skipped
     ]
-    df = pd.DataFrame(data)
-    buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        df.to_excel(writer, sheet_name="Sheet1", header=False, index=False)
-    return buf.getvalue()
+    return ("\n".join(rows)).encode("utf-8")
 
 
 class TestCPI:
     def test_extracts_monthly_only(self):
-        result = REGISTRY["cpi"](_make_mm23_xlsx())
+        result = REGISTRY["cpi"](_make_mm23_csv())
         df = result.dataframe
 
         # Should include 1988 JAN, 1988 FEB, 2024 JAN — three rows for D7BT.
@@ -104,32 +102,25 @@ class TestCPI:
         }
 
     def test_filters_to_series_of_interest(self):
-        result = REGISTRY["cpi"](_make_mm23_xlsx())
-        # Only the SERIES_OF_INTEREST CDIDs we put in the file should appear.
-        # D7BT is in the file & whitelist → present.
-        # D7G7 is in the file & whitelist → present.
-        # All other whitelisted CDIDs should produce a "not found" warning.
+        result = REGISTRY["cpi"](_make_mm23_csv())
+        # D7BT and D7G7 are in the file and in the whitelist → both present.
+        # All other whitelisted CDIDs (L55O etc.) should produce warnings.
         assert "D7BT" in result.dataframe["series_id"].values
         assert any("L55O" in w for w in result.warnings)
 
     def test_raises_when_no_target_series_present(self):
         with pytest.raises(TransformError, match="None of the SERIES_OF_INTEREST"):
-            REGISTRY["cpi"](_make_mm23_xlsx(include_target_cdid=False))
+            REGISTRY["cpi"](_make_mm23_csv(include_target_cdid=False))
 
     def test_raises_when_cdid_row_missing(self):
-        # An XLSX with only a Title row but no CDID row.
-        data = [["Title", "Foo"], ["1988 JAN", 100.0]]
-        df = pd.DataFrame(data)
-        buf = io.BytesIO()
-        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-            df.to_excel(writer, sheet_name="Sheet1", header=False, index=False)
+        bad = b'"Title","Foo"\n"1988 JAN","100"\n'
         with pytest.raises(TransformError, match="missing CDID"):
-            REGISTRY["cpi"](buf.getvalue())
+            REGISTRY["cpi"](bad)
 
-    def test_raises_on_invalid_file(self):
-        # Passing random bytes (not a valid XLSX) should raise TransformError.
-        with pytest.raises(TransformError, match="Failed to parse CPI XLSX"):
-            REGISTRY["cpi"](b"not an xlsx file")
+    def test_handles_utf8_bom(self):
+        bom = b"\xef\xbb\xbf"
+        result = REGISTRY["cpi"](bom + _make_mm23_csv())
+        assert result.row_count > 0
 
 
 # ---------------------------------------------------------------------------

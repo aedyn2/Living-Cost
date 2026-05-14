@@ -39,6 +39,12 @@ class ONSDataset:
     sentinel_columns: list[str] = field(default_factory=list)
     # Fewer rows than this → log a warning (partial download or stub file)
     min_rows: int = 50
+    # ONS series IDs to download individually and merge into one mm23-style CSV.
+    # Set this (with series_base_url) when ONS no longer provides a bulk flat file.
+    # The ingest Lambda fetches one CSV per CDID and stitches them side-by-side.
+    series_ids: list[str] = field(default_factory=list)
+    # URL template for individual series downloads — use {cdid} as placeholder.
+    series_base_url: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -49,13 +55,17 @@ SOURCES: list[ONSDataset] = [
     ONSDataset(
         id="cpi",
         name="Consumer Price Inflation",
-        url=(
-            "https://www.ons.gov.uk/file?uri="
-            "/economy/inflationandpriceindices/datasets"
-            "/consumerpriceinflation/current"
-            "/consumerpriceinflationdetailedreferencetables.xlsx"
+        # ONS no longer provides mm23.csv as a bulk flat-file download.
+        # The only remaining download is consumerpriceinflationdetailedreferencetables.xlsx,
+        # which is a human-readable formatted workbook — not machine-parseable as mm23.
+        # Instead we fetch each headline series individually from the ONS time series
+        # generator endpoint and combine them into one mm23-style CSV at ingest time.
+        series_ids=["D7BT", "L55O", "CHAW", "D7G7", "L55P", "CZBH"],
+        series_base_url=(
+            "https://www.ons.gov.uk/generator?format=csv"
+            "&uri=/economy/inflationandpriceindices/timeseries/{cdid}/mm23"
         ),
-        file_format="xlsx",
+        file_format="csv",
         description=(
             "Monthly CPI, CPIH, and RPI indices and component series. "
             "ONS headline inflation dataset."
