@@ -167,8 +167,8 @@ def _download_multi_series(dataset: ONSDataset, timeout: int) -> tuple[bytes, di
         url = dataset.series_base_url.format(cdid=cdid.lower())
         _log("info", "Downloading series", dataset_id=dataset.id, cdid=cdid, url=url)
 
-        # Small pause between series requests — ONS rate-limits aggressive bursts.
-        time.sleep(1)
+        # Pause between series requests — ONS rate-limits aggressive bursts.
+        time.sleep(2)
         resp = requests.get(url, timeout=timeout, stream=True)
         resp.raise_for_status()
         content = resp.content
@@ -230,6 +230,11 @@ def _download_multi_series(dataset: ONSDataset, timeout: int) -> tuple[bytes, di
 
     _log("info", "Multi-series download complete", dataset_id=dataset.id,
          series=dataset.series_ids, total_bytes=total_bytes, elapsed=elapsed)
+
+    # Extra cooldown after a burst of series requests so subsequent datasets
+    # in the same run don't immediately hit the ONS rate limit.
+    time.sleep(10)
+
     return combined, http_meta
 
 
