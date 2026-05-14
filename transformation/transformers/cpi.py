@@ -58,24 +58,29 @@ SERIES_OF_INTEREST: dict[str, str] = {
 
 @register("cpi")
 def transform_cpi(raw_bytes: bytes) -> TransformResult:
-    # Read the XLSX as raw rows (no header) so we can locate the CDID/Title
-    # marker rows ourselves, matching the same logic as the old CSV parser.
+    # The ONS XLSX has multiple sheets (contents page, data sheets, notes).
+    # Read all sheets and find the one that contains the CDID marker row.
     try:
-        raw_df = pd.read_excel(
+        all_sheets: dict[str, pd.DataFrame] = pd.read_excel(
             io.BytesIO(raw_bytes),
-            sheet_name=0,
+            sheet_name=None,    # read every sheet
             header=None,
-            dtype=str,          # keep everything as strings for the marker scan
+            dtype=str,
             engine="openpyxl",
         )
     except Exception as exc:
         raise TransformError(f"Failed to parse CPI XLSX: {exc}") from exc
 
-    # Convert to a list-of-lists of strings (NaN → "") to match the old csv.reader interface.
-    rows = [
-        [("" if pd.isna(cell) else str(cell).strip()) for cell in row]
-        for row in raw_df.itertuples(index=False, name=None)
-    ]
+    # Search sheets in order for one that contains a "CDID" row.
+    rows: list[list[str]] = []
+    for sheet_df in all_sheets.values():
+        candidate = [
+            [("" if pd.isna(cell) else str(cell).strip()) for cell in row]
+            for row in sheet_df.itertuples(index=False, name=None)
+        ]
+        if _find_row(candidate, marker="CDID") is not None:
+            rows = candidate
+            break
 
     cdid_row_idx = _find_row(rows, marker="CDID")
     title_row_idx = _find_row(rows, marker="Title")
