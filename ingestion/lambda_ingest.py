@@ -167,6 +167,8 @@ def _download_multi_series(dataset: ONSDataset, timeout: int) -> tuple[bytes, di
         url = dataset.series_base_url.format(cdid=cdid.lower())
         _log("info", "Downloading series", dataset_id=dataset.id, cdid=cdid, url=url)
 
+        # Small pause between series requests — ONS rate-limits aggressive bursts.
+        time.sleep(1)
         resp = requests.get(url, timeout=timeout, stream=True)
         resp.raise_for_status()
         content = resp.content
