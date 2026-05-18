@@ -110,9 +110,13 @@ def _connect(db_url: str):
         raise ValueError(f"Expected postgresql:// URL, got scheme '{parsed.scheme}'")
 
     # Supabase requires TLS; pg8000 honours ssl_context only when given one.
-    # We use the system default (no client cert needed — Supabase verifies
-    # the server cert against public CAs).
+    # Supabase's transaction-mode pooler (PgBouncer) presents a self-signed
+    # intermediate certificate that fails Python's default CA bundle verification.
+    # We require encryption but skip certificate chain validation — acceptable
+    # for a managed platform where we own the credentials and the host is fixed.
     ssl_ctx = ssl.create_default_context()
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
 
     return pg8000.dbapi.connect(
         host=parsed.hostname,

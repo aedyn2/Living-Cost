@@ -127,63 +127,57 @@ class TestCPI:
 # Housing transformer
 # ---------------------------------------------------------------------------
 
-def _make_hpi_xlsx(*, use_alias_columns: bool = False) -> bytes:
-    """Build a minimal HPI-shaped XLSX with one region of interest + one to filter out."""
-    if use_alias_columns:
-        header = ["Date", "Region_Name", "Area_Code", "Average_Price", "Index", "MonthlyChange", "AnnualChange"]
-    else:
-        header = ["Date", "RegionName", "AreaCode", "AveragePrice", "Index", "1m%Change", "12m%Change"]
-    rows = [
-        header,
-        ["01/01/2024", "United Kingdom", "K02000001", 285000, 150.5, 0.5, 3.2],
-        ["01/02/2024", "United Kingdom", "K02000001", 286000, 151.0, 0.4, 3.1],
-        # A local-authority row that should be filtered out
-        ["01/01/2024", "Westminster", "E09000033", 950000, 200.1, 1.2, 5.5],
-        # An invalid date — should be dropped with a warning, not crash
-        ["garbage", "United Kingdom", "K02000001", 287000, 151.5, 0.5, 3.0],
-    ]
-    df = pd.DataFrame(rows[1:], columns=rows[0])
+def _make_hpi_xlsx() -> bytes:
+    """
+    Build a minimal HPI XLSX matching the 2026 ONS multi-sheet format.
+    Sheets: '1'=index, '2'=average_price, '3'=annual_change, '7'=monthly_change.
+    Each sheet has 2 header rows, then a header row, then data.
+    """
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        df.to_excel(writer, sheet_name="Sheet1", index=False)
-    return buf.getvalue()
-
-
-def _make_hpi_xlsx_missing_columns() -> bytes:
-    """HPI XLSX with only Date and RegionName — missing all required numeric columns."""
-    df = pd.DataFrame([["01/01/2024", "UK"]], columns=["Date", "RegionName"])
-    buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        df.to_excel(writer, sheet_name="Sheet1", index=False)
+        for sheet, col_name in [("1", "index"), ("2", "average_price"),
+                                 ("3", "annual_change_pct"), ("7", "monthly_change_pct")]:
+            data = [
+                [f"UK House Price Index – {col_name}", None, None],   # row 1: title
+                ["Description row", None, None],                       # row 2: description
+                ["Time period", "United Kingdom", "Westminster"],       # row 3: headers
+                ["Jan 2024", 100.0, 200.0],
+                ["Feb 2024", 100.5, 201.0],
+                # Quarterly row — should be dropped (can't parse as monthly date)
+                ["Q1 2011", 80.0, 160.0],
+            ]
+            pd.DataFrame(data).to_excel(writer, sheet_name=sheet, header=False, index=False)
     return buf.getvalue()
 
 
 class TestHousing:
     def test_filters_to_regions_of_interest(self):
         result = REGISTRY["hpi"](_make_hpi_xlsx())
-        # Westminster is a local authority → filtered out.
+        # Westminster is a local authority → not in REGIONS_OF_INTEREST → filtered out.
         assert "Westminster" not in result.dataframe["region_name"].values
         # United Kingdom is in REGIONS_OF_INTEREST → kept.
         assert "United Kingdom" in result.dataframe["region_name"].values
 
-    def test_drops_invalid_dates_with_warning(self):
+    def test_drops_quarterly_rows_with_warning(self):
         result = REGISTRY["hpi"](_make_hpi_xlsx())
-        assert any("unparseable dates" in w for w in result.warnings)
-        # Should have 2 valid UK rows (the garbage-date row was dropped).
-        uk = result.dataframe[result.dataframe["region_name"] == "United Kingdom"]
-        assert len(uk) == 2
+        # Q1 2011 can't be parsed as a monthly date → dropped with a warning.
+        assert any("unparseable" in w.lower() for w in result.warnings)
 
-    def test_raises_on_missing_required_columns(self):
-        with pytest.raises(TransformError, match="missing required columns"):
-            REGISTRY["hpi"](_make_hpi_xlsx_missing_columns())
+    def test_extracts_all_four_metrics(self):
+        result = REGISTRY["hpi"](_make_hpi_xlsx())
+        df = result.dataframe
+        assert "index" in df.columns
+        assert "average_price" in df.columns
+        assert "annual_change_pct" in df.columns
+        assert "monthly_change_pct" in df.columns
 
-    def test_tolerates_column_aliases(self):
-        # Use underscore-form column names — should resolve via COLUMN_ALIASES.
-        # The alias fixture includes the same rows as the default fixture (some of
-        # which are filtered or dropped), so we just assert parsing succeeded.
-        result = REGISTRY["hpi"](_make_hpi_xlsx(use_alias_columns=True))
-        assert result.row_count > 0
-        assert "region_name" in result.dataframe.columns
+    def test_raises_on_no_recognisable_sheets(self):
+        # An XLSX with no sheets named '1'-'11' should raise TransformError.
+        buf = io.BytesIO()
+        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+            pd.DataFrame([["garbage"]]).to_excel(writer, sheet_name="Sheet1", index=False)
+        with pytest.raises(TransformError):
+            REGISTRY["hpi"](buf.getvalue())
 
 
 # ---------------------------------------------------------------------------

@@ -108,7 +108,8 @@ def build(function_name: str) -> None:
     # Known runtime metadata readers in this project:
     #   scramp — pg8000's SCRAM authentication dependency reads its version
     #            via importlib.metadata.version("scramp") at import time.
-    _PRESERVE_DIST_INFO: frozenset[str] = frozenset({"scramp"})
+    #   pg8000  — reads its own metadata at import time as well.
+    _PRESERVE_DIST_INFO: frozenset[str] = frozenset({"scramp", "pg8000"})
     for dist_info in build_dir.rglob("*.dist-info"):
         pkg_name = dist_info.name.split("-")[0].lower().replace("_", "-")
         if pkg_name not in _PRESERVE_DIST_INFO:

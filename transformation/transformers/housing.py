@@ -1,41 +1,53 @@
 """
-Housing transformer — parses the UK House Price Index (HPI) dataset.
+Housing transformer — parses the UK House Price Index (HPI) XLSX.
 
-As of 2026, ONS publishes the HPI as an XLSX file discovered by scraping the
-landing page (ukhousepriceindexmonthlypricestatistics). The file has one row
-per (region, month) and is already in tidy-ish form, so the transformer mostly
-does column selection, type coercion, and filtering.
+As of 2026, the ONS HPI is published as a multi-sheet XLSX workbook scraped
+from the landing page. The relevant sheets are:
 
-Real-world example (truncated):
+    Sheet '1'  — Index values,          countries and regions
+    Sheet '2'  — Average price (£),     countries and regions
+    Sheet '3'  — Annual % change,       countries and regions
+    Sheet '7'  — Monthly % change (SA), countries and regions
 
-    Date,RegionName,AreaCode,AveragePrice,Index,IndexSA,1m%Change,12m%Change,...
-    01/01/1995,United Kingdom,K02000001,53203,29.999,...,...,...
-    01/02/1995,United Kingdom,K02000001,53096,29.939,...,...,...
-    ...
+All data sheets share the same wide layout:
+    Row 1: Title (ignored)
+    Row 2: Description (ignored)
+    Row 3: Column headers — "Time period", "United Kingdom", "England", ...
+            (ONS appends note markers like "[note 3]" which we strip)
+    Row 4+: Data rows — "Jan 2011", 59.1, 57.6, ...
 
 Strategy:
-  1. Read the XLSX with pandas (openpyxl engine).
-  2. Validate that essential columns are present (via the alias table).
-  3. Filter to a curated set of regions — the file contains hundreds of local
-     authorities; we keep only nation- and region-level aggregates so the
-     processed data fits comfortably in Supabase free tier (500 MB).
-  4. Coerce types (Date → date, numeric columns → float).
-  5. Output tidy: (date, region_name, area_code, average_price, index,
+  1. Read the four metric sheets, skipping the two header rows.
+  2. Strip note markers from column names.
+  3. Filter to nation/region-level columns (drop local-authority detail).
+  4. Melt each sheet from wide to long format.
+  5. Merge all four metrics on (time_period, region_name).
+  6. Parse dates from "Jan 2011" format; drop quarterly rows (Northern Ireland).
+  7. Output tidy: (date, region_name, average_price, index,
      monthly_change_pct, annual_change_pct).
 """
 
 from __future__ import annotations
 
 import io
+import re
+from functools import reduce
 
 import pandas as pd
 
 from .base import TransformError, TransformResult, register
 
-# Nation- and region-level aggregates we surface on the dashboard.
-# These match the `RegionName` values UK HPI uses (case-sensitive).
-# Local authority detail is excluded — interesting for analysts, too granular
-# for a portfolio dashboard and would balloon the row count by ~400×.
+# Sheets that carry the metrics we surface on the dashboard.
+# Keys are sheet names in the XLSX; values are the output column names.
+SHEET_METRICS: dict[str, str] = {
+    "1": "index",
+    "2": "average_price",
+    "3": "annual_change_pct",
+    "7": "monthly_change_pct",
+}
+
+# Nation- and region-level names we keep (after stripping note markers).
+# Local-authority rows are excluded — too granular for the dashboard.
 REGIONS_OF_INTEREST: set[str] = {
     "United Kingdom",
     "England",
@@ -53,78 +65,100 @@ REGIONS_OF_INTEREST: set[str] = {
     "North West",
 }
 
+_NOTE_RE = re.compile(r"\s*\[note \d+\]", re.IGNORECASE)
 
-# Column name variants we tolerate — ONS occasionally renames columns
-# between releases, and the XLSX version may differ from the old CSV headers.
-COLUMN_ALIASES: dict[str, list[str]] = {
-    "date": ["Date", "date"],
-    "region_name": ["RegionName", "Region Name", "Region_Name"],
-    "area_code": ["AreaCode", "Area Code", "Area_Code"],
-    "average_price": ["AveragePrice", "Average Price", "Average_Price"],
-    "index": ["Index", "index"],
-    "monthly_change_pct": ["1m%Change", "Monthly Change%", "MonthlyChange", "Monthly_Change"],
-    "annual_change_pct": ["12m%Change", "Annual Change%", "AnnualChange", "Annual_Change"],
-}
+
+def _strip_notes(text: str) -> str:
+    """Remove ONS note markers like '[note 3]' from a string."""
+    return _NOTE_RE.sub("", text).strip()
 
 
 @register("hpi")
 def transform_housing(raw_bytes: bytes) -> TransformResult:
     try:
-        df = pd.read_excel(
+        all_sheets: dict[str, pd.DataFrame] = pd.read_excel(
             io.BytesIO(raw_bytes),
-            sheet_name=0,
+            sheet_name=list(SHEET_METRICS.keys()),
+            header=None,
             engine="openpyxl",
         )
     except Exception as exc:
         raise TransformError(f"Failed to parse HPI XLSX: {exc}") from exc
 
-    if df.empty:
-        raise TransformError("HPI file parsed but contains zero rows.")
-
-    # Resolve column names through the alias table — gives us robustness
-    # against ONS renaming columns between releases.
-    resolved, missing = _resolve_columns(df.columns, COLUMN_ALIASES)
-    if missing:
-        raise TransformError(
-            f"HPI file is missing required columns: {missing}. "
-            "Either ONS renamed them (extend COLUMN_ALIASES) or the file format changed."
-        )
-
-    df = df.rename(columns={resolved[k]: k for k in resolved})
-
-    # Filter to regions of interest BEFORE type coercion — saves a lot of work
-    # since local-authority rows are 95% of the file.
-    before = len(df)
-    df = df[df["region_name"].isin(REGIONS_OF_INTEREST)].copy()
+    # Each sheet: row 0-1 = title/description, row 2 = headers, row 3+ = data.
+    series_dfs: list[pd.DataFrame] = []
     warnings: list[str] = []
 
-    if df.empty:
+    for sheet_name, metric in SHEET_METRICS.items():
+        raw_df = all_sheets.get(sheet_name)
+        if raw_df is None or raw_df.shape[0] < 4:
+            warnings.append(f"Sheet '{sheet_name}' ({metric}) is missing or too short — skipped.")
+            continue
+
+        # Row 2 (0-based) holds column headers.
+        headers = [
+            _strip_notes(str(h)) if h is not None else ""
+            for h in raw_df.iloc[2].tolist()
+        ]
+
+        data_df = raw_df.iloc[3:].copy()
+        data_df.columns = headers
+
+        time_col = headers[0]  # "Time period"
+        region_cols = [c for c in headers[1:] if c in REGIONS_OF_INTEREST]
+
+        if not region_cols:
+            warnings.append(f"Sheet '{sheet_name}': no recognised region columns found.")
+            continue
+
+        df_long = (
+            data_df[[time_col, *region_cols]]
+            .melt(id_vars=[time_col], var_name="region_name", value_name=metric)
+            .rename(columns={time_col: "date_str"})
+        )
+        series_dfs.append(df_long)
+
+    if not series_dfs:
         raise TransformError(
-            f"After filtering to {len(REGIONS_OF_INTEREST)} regions of interest, "
-            f"zero rows remain (started with {before:,}). "
-            "ONS may have changed how regions are labelled."
+            "No usable data extracted from any HPI sheet. "
+            "ONS may have restructured the workbook."
         )
 
-    # Coerce types. errors='coerce' turns un-parseable values into NaT/NaN so
-    # we can drop them rather than crashing on a single malformed cell.
-    df["date"] = pd.to_datetime(df["date"], dayfirst=True, errors="coerce")
-    bad_dates = df["date"].isna().sum()
-    if bad_dates:
-        warnings.append(f"Dropped {bad_dates} rows with unparseable dates.")
-        df = df.dropna(subset=["date"])
+    # Merge all metrics on (date_str, region_name).
+    merged = reduce(
+        lambda a, b: pd.merge(a, b, on=["date_str", "region_name"], how="outer"),
+        series_dfs,
+    )
 
-    for numeric_col in ("average_price", "index", "monthly_change_pct", "annual_change_pct"):
-        df[numeric_col] = pd.to_numeric(df[numeric_col], errors="coerce")
+    # Parse "Jan 2011" → date. Quarterly rows ("Q1 2011") will coerce to NaT.
+    merged["date"] = pd.to_datetime(merged["date_str"], format="%b %Y", errors="coerce")
+    bad = merged["date"].isna().sum()
+    if bad:
+        warnings.append(f"Dropped {bad} rows with unparseable dates (e.g. quarterly Northern Ireland rows).")
+        merged = merged.dropna(subset=["date"])
 
-    # Project to the columns we'll persist (in display order).
-    df = df[[
-        "date", "region_name", "area_code",
-        "average_price", "index",
-        "monthly_change_pct", "annual_change_pct",
-    ]]
+    # Ensure all metric columns exist (some sheets may have been skipped).
+    for col in ("average_price", "index", "monthly_change_pct", "annual_change_pct"):
+        if col not in merged.columns:
+            merged[col] = None
+        else:
+            merged[col] = pd.to_numeric(merged[col], errors="coerce")
 
-    df["date"] = df["date"].dt.date
-    df = df.sort_values(["region_name", "date"]).reset_index(drop=True)
+    # Drop rows where every metric is NaN.
+    metric_cols = ["average_price", "index", "monthly_change_pct", "annual_change_pct"]
+    merged = merged.dropna(subset=metric_cols, how="all")
+
+    if merged.empty:
+        raise TransformError("HPI: no rows remain after parsing and filtering.")
+
+    merged["date"] = merged["date"].dt.date
+
+    df = (
+        merged[["date", "region_name", "average_price", "index",
+                "monthly_change_pct", "annual_change_pct"]]
+        .sort_values(["region_name", "date"])
+        .reset_index(drop=True)
+    )
 
     return TransformResult(
         dataset_id="hpi",
@@ -132,31 +166,3 @@ def transform_housing(raw_bytes: bytes) -> TransformResult:
         row_count=len(df),
         warnings=warnings,
     )
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _resolve_columns(
-    available: pd.Index, aliases: dict[str, list[str]]
-) -> tuple[dict[str, str], list[str]]:
-    """
-    For each logical column name, find the first alias that exists in `available`.
-    Returns (resolved, missing) where:
-        resolved = {logical_name: actual_column_name}
-        missing  = list of logical_names with no matching alias
-    """
-    resolved: dict[str, str] = {}
-    missing: list[str] = []
-    available_set = set(available)
-
-    for logical_name, candidates in aliases.items():
-        for candidate in candidates:
-            if candidate in available_set:
-                resolved[logical_name] = candidate
-                break
-        else:
-            missing.append(logical_name)
-
-    return resolved, missing
