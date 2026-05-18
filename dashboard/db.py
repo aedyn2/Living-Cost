@@ -101,7 +101,7 @@ def _request(table: str, params: dict[str, str]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 OBS_COLUMNS_CPI   = ["date", "series_id", "series_name", "value", "period_type", "ons_title"]
-OBS_COLUMNS_HPI   = ["date", "region_name", "area_code", "average_price", "index", "monthly_change_pct", "annual_change_pct"]
+OBS_COLUMNS_HPI   = ["date", "region_name", "average_price", "index", "monthly_change_pct", "annual_change_pct"]
 OBS_COLUMNS_WAGES = ["date", "series_id", "series_name", "value", "period_type"]
 FORECAST_COLUMNS  = ["dataset_id", "series_id", "forecast_date", "target_date", "value", "lower_bound", "upper_bound", "model_name"]
 
@@ -114,11 +114,18 @@ def _to_frame(rows: list[dict], columns: list[str], date_columns: list[str]) -> 
     return df
 
 
+# Supabase/PostgREST caps responses at 1000 rows by default. All three
+# observation tables are well under 20 000 rows even at full history, so
+# requesting 20 000 is a safe ceiling that avoids silent truncation.
+_MAX_ROWS = 20_000
+
+
 @st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
 def fetch_cpi(series_id: str | None = None) -> pd.DataFrame:
     filters = {"series_id": f"eq.{series_id}"} if series_id else None
     rows = _request("cpi_observations", _build_params(
-        select=",".join(OBS_COLUMNS_CPI), order="date.asc", filters=filters,
+        select=",".join(OBS_COLUMNS_CPI), order="date.asc",
+        filters=filters, limit=_MAX_ROWS,
     ))
     return _to_frame(rows, OBS_COLUMNS_CPI, ["date"])
 
@@ -127,7 +134,8 @@ def fetch_cpi(series_id: str | None = None) -> pd.DataFrame:
 def fetch_hpi(region_name: str | None = None) -> pd.DataFrame:
     filters = {"region_name": f"eq.{region_name}"} if region_name else None
     rows = _request("hpi_observations", _build_params(
-        select=",".join(OBS_COLUMNS_HPI), order="date.asc", filters=filters,
+        select=",".join(OBS_COLUMNS_HPI), order="date.asc",
+        filters=filters, limit=_MAX_ROWS,
     ))
     return _to_frame(rows, OBS_COLUMNS_HPI, ["date"])
 
@@ -136,7 +144,8 @@ def fetch_hpi(region_name: str | None = None) -> pd.DataFrame:
 def fetch_wages(series_id: str | None = None) -> pd.DataFrame:
     filters = {"series_id": f"eq.{series_id}"} if series_id else None
     rows = _request("wages_observations", _build_params(
-        select=",".join(OBS_COLUMNS_WAGES), order="date.asc", filters=filters,
+        select=",".join(OBS_COLUMNS_WAGES), order="date.asc",
+        filters=filters, limit=_MAX_ROWS,
     ))
     return _to_frame(rows, OBS_COLUMNS_WAGES, ["date"])
 
