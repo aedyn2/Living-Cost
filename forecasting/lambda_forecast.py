@@ -90,13 +90,18 @@ def _connect(db_url: str):
     parsed = urllib.parse.urlparse(db_url)
     if parsed.scheme not in ("postgresql", "postgres"):
         raise ValueError(f"Expected postgresql:// URL, got scheme '{parsed.scheme}'")
+    # Supabase's transaction-mode pooler presents a self-signed certificate;
+    # require encryption but skip chain verification (same as lambda_load.py).
+    ssl_ctx = ssl.create_default_context()
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
     return pg8000.dbapi.connect(
         host=parsed.hostname,
         port=parsed.port or 5432,
         user=urllib.parse.unquote(parsed.username or ""),
         password=urllib.parse.unquote(parsed.password or ""),
         database=parsed.path.lstrip("/") or "postgres",
-        ssl_context=ssl.create_default_context(),
+        ssl_context=ssl_ctx,
     )
 
 

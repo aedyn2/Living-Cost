@@ -140,9 +140,11 @@ def build(function_name: str) -> None:
 # Paths within installed packages that are safe to remove for runtime use.
 # These are tests, docs, and data files that no library actually imports.
 PRUNE_PATTERNS: tuple[str, ...] = (
-    "tests",
-    "test",
-    "testing",
+    # NOTE: do NOT add "tests", "test", or "testing" here.
+    # NumPy 2.x imports from numpy/_core/tests and numpy/testing at runtime
+    # (statsmodels uses numpy.testing internally). Broad removal of any
+    # directory named "tests" breaks these. The specific test subdirectories
+    # we actually want removed are enumerated in PRUNE_DIRS above.
     "datasets/tests",
     "*.pyi",                # type stubs — runtime ignores these
     "*.html",
