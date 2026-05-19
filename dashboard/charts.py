@@ -172,6 +172,159 @@ def multi_series_chart(
     return fig
 
 
+def dual_axis_chart(
+    df_left: pd.DataFrame,
+    df_right: pd.DataFrame,
+    *,
+    x: str,
+    y_left: str,
+    y_right: str,
+    name_left: str,
+    name_right: str,
+    title: str,
+    y_label_left: str,
+    y_label_right: str,
+    color_left: str = HISTORY_COLOR,
+    color_right: str = FORECAST_COLOR,
+    years: int | None = None,
+    events: bool = True,
+) -> go.Figure:
+    """
+    Two series on a shared x-axis with independent left/right y-axes.
+
+    Used for overlaying series with very different scales — e.g. wage growth
+    (£/week) against CPI 12-month rate (%) — so both lines use the full
+    vertical space rather than one flattening the other.
+    """
+    plot_left  = _apply_time_filter(df_left,  x, years)
+    plot_right = _apply_time_filter(df_right, x, years)
+
+    fig = go.Figure()
+
+    fig.add_trace(go.Scatter(
+        x=plot_left[x],
+        y=plot_left[y_left],
+        name=name_left,
+        mode="lines",
+        line={"color": color_left, "width": 2},
+        hovertemplate="%{x|%b %Y}<br>%{y:,.2f}<extra>" + name_left + "</extra>",
+        yaxis="y1",
+    ))
+
+    fig.add_trace(go.Scatter(
+        x=plot_right[x],
+        y=plot_right[y_right],
+        name=name_right,
+        mode="lines",
+        line={"color": color_right, "width": 2},
+        hovertemplate="%{x|%b %Y}<br>%{y:,.2f}<extra>" + name_right + "</extra>",
+        yaxis="y2",
+    ))
+
+    if events:
+        # Use the longer series for event scoping.
+        longer = plot_left if len(plot_left) >= len(plot_right) else plot_right
+        _add_event_lines(fig, longer, x)
+
+    fig.update_layout(
+        title=title,
+        xaxis_title="Date",
+        yaxis={"title": y_label_left, "side": "left"},
+        yaxis2={"title": y_label_right, "side": "right", "overlaying": "y"},
+        legend={"orientation": "h", "y": -0.2},
+        margin={"l": 50, "r": 60, "t": 50, "b": 40},
+        hovermode="x unified",
+    )
+    return fig
+
+
+def affordability_chart(
+    hpi_df: pd.DataFrame,
+    wages_df: pd.DataFrame,
+    *,
+    years: int | None = None,
+    events: bool = True,
+) -> go.Figure:
+    """
+    House price affordability ratio: average house price ÷ annual average wages.
+
+    Shows how many years of gross salary it takes to buy an average home.
+    A rising ratio = housing becoming less affordable.
+
+    Wages are weekly (AWE), so annual = weekly × 52.
+    Both series are aligned on the nearest month before dividing.
+    """
+    if hpi_df.empty or wages_df.empty:
+        return go.Figure()
+
+    hpi   = hpi_df[["date", "average_price"]].copy()
+    wages = wages_df[["date", "value"]].copy()
+
+    hpi["date"]   = pd.to_datetime(hpi["date"])
+    wages["date"] = pd.to_datetime(wages["date"])
+
+    # Merge on nearest month — HPI and wages may not align perfectly.
+    hpi   = hpi.set_index("date").resample("MS").mean()
+    wages = wages.set_index("date").resample("MS").mean()
+
+    merged = hpi.join(wages, how="inner").dropna()
+    merged["annual_wages"]      = merged["value"] * 52
+    merged["affordability"]     = merged["average_price"] / merged["annual_wages"]
+    merged = merged.reset_index()
+
+    plot_df = _apply_time_filter(merged, "date", years)
+
+    # Colour: green when ratio ≤ 5 (broadly affordable), amber 5-8, red >8.
+    def _colour(ratio: float) -> str:
+        if ratio <= 5:
+            return "green"
+        if ratio <= 8:
+            return "orange"
+        return "red"
+
+    latest_ratio = plot_df["affordability"].iloc[-1] if not plot_df.empty else None
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=plot_df["date"],
+        y=plot_df["affordability"],
+        mode="lines",
+        name="Affordability ratio",
+        line={"color": HISTORY_COLOR, "width": 2},
+        hovertemplate="%{x|%b %Y}<br>%{y:.1f}× annual salary<extra></extra>",
+    ))
+
+    # Reference bands.
+    for threshold, colour, label in [
+        (5,  "rgba(44,160,44,0.08)",   "Affordable (≤5×)"),
+        (8,  "rgba(255,165,0,0.08)",   "Stretched (5–8×)"),
+        (999,"rgba(214,39,40,0.08)",   "Crisis (>8×)"),
+    ]:
+        pass  # band shading handled via shapes below
+
+    fig.add_hrect(y0=0,  y1=5,   fillcolor="rgba(44,160,44,0.07)",  line_width=0,
+                  annotation_text="Affordable",  annotation_position="right",
+                  annotation_font_size=10, annotation_font_color="green")
+    fig.add_hrect(y0=5,  y1=8,   fillcolor="rgba(255,165,0,0.07)",  line_width=0,
+                  annotation_text="Stretched",   annotation_position="right",
+                  annotation_font_size=10, annotation_font_color="orange")
+    fig.add_hrect(y0=8,  y1=25,  fillcolor="rgba(214,39,40,0.07)",  line_width=0,
+                  annotation_text="Crisis",      annotation_position="right",
+                  annotation_font_size=10, annotation_font_color="red")
+
+    if events:
+        _add_event_lines(fig, plot_df, "date")
+
+    fig.update_layout(
+        title="Housing affordability — average house price ÷ annual wages",
+        xaxis_title="Date",
+        yaxis_title="Years of gross salary",
+        margin={"l": 50, "r": 80, "t": 50, "b": 40},
+        hovermode="x unified",
+    )
+    return fig
+
+
 def forecast_overlay_chart(
     history_df: pd.DataFrame,
     forecast_df: pd.DataFrame,

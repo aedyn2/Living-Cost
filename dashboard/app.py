@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
-from charts import forecast_overlay_chart, line_chart, multi_series_chart
+from charts import affordability_chart, dual_axis_chart, forecast_overlay_chart, line_chart, multi_series_chart
 from db import (
     fetch_cpi,
     fetch_hpi,
@@ -372,6 +372,31 @@ with tab_hpi:
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
 
+    # --- Affordability chart ------------------------------------------------
+    st.subheader("🏠 Can people actually afford to buy?")
+    st.markdown(
+        "This chart divides the **average UK house price** by **average annual wages** "
+        "to show how many years of salary a typical home costs. "
+        "In 2000 it was around **4×**. Today it is closer to **8–9×**. "
+        "Green = broadly affordable · Orange = stretched · Red = crisis territory."
+    )
+
+    wages_for_affordability = fetch_wages(series_id="KAB9")
+    hpi_for_affordability   = fetch_hpi(region_name="United Kingdom")
+
+    if not wages_for_affordability.empty and not hpi_for_affordability.empty:
+        afford_years = _time_range_selector("afford")
+        st.plotly_chart(
+            affordability_chart(
+                hpi_for_affordability,
+                wages_for_affordability,
+                years=afford_years,
+            ),
+            use_container_width=True,
+        )
+    else:
+        st.info("Affordability chart requires both HPI and wages data.")
+
     _glossary({
         "House Price Index (HPI)": (
             "Tracks the average price paid for residential properties in England, "
@@ -431,6 +456,51 @@ with tab_wages:
 
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
+
+    # --- Wages vs Inflation overlay -----------------------------------------
+    st.subheader("💷 Are wages keeping up with inflation?")
+    st.markdown(
+        "When the **wage growth line** is above the **inflation line**, workers "
+        "are gaining purchasing power. When it is below, prices are rising faster "
+        "than pay — meaning people are effectively getting poorer even if their "
+        "salary number goes up."
+    )
+
+    cpi_rate = fetch_cpi(series_id="D7G7")   # CPI 12-month rate
+    nom_wages = fetch_wages(series_id="KAB9") # nominal total pay
+
+    if not cpi_rate.empty and not nom_wages.empty:
+        # Compute year-on-year % wage growth.
+        nom_sorted = nom_wages.sort_values("date").copy()
+        nom_sorted["date"] = pd.to_datetime(nom_sorted["date"])
+        nom_sorted = nom_sorted.set_index("date").resample("MS").mean().reset_index()
+        nom_sorted["wage_growth"] = nom_sorted["value"].pct_change(12) * 100
+        nom_sorted = nom_sorted.dropna(subset=["wage_growth"])
+
+        overlay_years = _time_range_selector("wages_overlay")
+        st.plotly_chart(
+            dual_axis_chart(
+                nom_sorted, cpi_rate,
+                x="date",
+                y_left="wage_growth",
+                y_right="value",
+                name_left="Wage growth (% YoY)",
+                name_right="CPI inflation rate (%)",
+                title="Wage growth vs CPI inflation",
+                y_label_left="Wage growth %",
+                y_label_right="CPI %",
+                color_left="#2ca02c",   # green for wages
+                color_right="#d62728",  # brick red for inflation
+                years=overlay_years,
+            ),
+            use_container_width=True,
+        )
+        st.caption(
+            "Both lines use the same % scale. "
+            "Green above red = real wages rising. Red above green = inflation eating into pay."
+        )
+    else:
+        st.info("Requires both wages and CPI data.")
 
     _glossary({
         "Average Weekly Earnings (AWE)": (
