@@ -19,6 +19,11 @@ Caching:
   page-view would be wasteful. Streamlit's cache is per-process; on Render
   free tier the dyno cold-starts after 15 min idle and the cache resets,
   which is fine.
+
+Error handling:
+  _request() raises DataFetchError on any failure (missing config, network
+  error, non-2xx response). Callers in app.py catch it and show a friendly
+  st.error banner rather than letting the whole page crash.
 """
 
 from __future__ import annotations
@@ -30,22 +35,49 @@ import pandas as pd
 import requests
 import streamlit as st
 
+
 CACHE_TTL_SECONDS = 60 * 60  # 1 hour — data updates monthly
 
+# Supabase/PostgREST caps responses at 1000 rows by default. All three
+# observation tables are well under 20 000 rows even at full history, so
+# requesting 20 000 is a safe ceiling that avoids silent truncation.
+_MAX_ROWS = 20_000
+
+
+# ---------------------------------------------------------------------------
+# Errors
+# ---------------------------------------------------------------------------
+
+class DataFetchError(Exception):
+    """
+    Raised when a Supabase fetch fails for any reason.
+
+    Carries a short user-facing message (shown in st.error) and an optional
+    longer detail string for the expander.
+    """
+    def __init__(self, message: str, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
 
 def _config() -> tuple[str, str]:
     """
     Read the Supabase REST URL and anon key from env vars.
-
-    Fail loudly at first use if either is missing — silent fallback to a stale
-    cache or empty data would mask the misconfiguration on Render.
+    Raises DataFetchError with setup instructions if either is missing.
     """
     url = os.environ.get("SUPABASE_URL")
     key = os.environ.get("SUPABASE_ANON_KEY")
     if not url or not key:
-        raise RuntimeError(
-            "SUPABASE_URL and SUPABASE_ANON_KEY must be set. "
-            "On Render, configure them under Environment → Environment Variables."
+        raise DataFetchError(
+            "Dashboard is not configured — Supabase credentials missing.",
+            detail=(
+                "SUPABASE_URL and SUPABASE_ANON_KEY must be set as environment "
+                "variables. On Render: Dashboard → Environment → Add environment variable."
+            ),
         )
     return url.rstrip("/"), key
 
@@ -81,29 +113,80 @@ def _build_params(
 
 
 def _request(table: str, params: dict[str, str]) -> list[dict[str, Any]]:
-    base, key = _config()
+    """
+    Make a GET request to PostgREST.
+    Raises DataFetchError on any failure so callers always get a typed error.
+    """
+    try:
+        base, key = _config()
+    except DataFetchError:
+        raise
+
     headers = {
         "apikey": key,
         "Authorization": f"Bearer {key}",
-        # PostgREST uses Accept-Profile to pick a schema; the public one is the default.
         "Accept": "application/json",
     }
-    response = requests.get(_build_url(base, table), params=params, headers=headers, timeout=15)
-    response.raise_for_status()
+
+    try:
+        response = requests.get(
+            _build_url(base, table),
+            params=params,
+            headers=headers,
+            timeout=15,
+        )
+    except requests.exceptions.ConnectionError:
+        raise DataFetchError(
+            "Could not connect to the database — check your internet connection.",
+            detail=f"Connection error while fetching table '{table}'.",
+        )
+    except requests.exceptions.Timeout:
+        raise DataFetchError(
+            "The database request timed out — Supabase may be under load.",
+            detail=f"Timeout after 15 s fetching table '{table}'.",
+        )
+    except requests.exceptions.RequestException as exc:
+        raise DataFetchError(
+            "An unexpected network error occurred.",
+            detail=str(exc),
+        )
+
+    if response.status_code == 401:
+        raise DataFetchError(
+            "Authentication failed — the Supabase anon key may be invalid or expired.",
+            detail=f"HTTP 401 on table '{table}'. Rotate SUPABASE_ANON_KEY in Render.",
+        )
+    if response.status_code == 404:
+        raise DataFetchError(
+            f"Table '{table}' not found — the database schema may need to be re-applied.",
+            detail=f"HTTP 404 on {_build_url(base, table)}.",
+        )
+    if not response.ok:
+        raise DataFetchError(
+            f"Database returned an error (HTTP {response.status_code}).",
+            detail=response.text[:400],
+        )
+
     return response.json()
 
 
 # ---------------------------------------------------------------------------
-# Typed query helpers
-#
-# Each returns a tidy DataFrame. Empty results return an empty frame with the
-# expected columns so chart code doesn't have to special-case "no data yet".
+# DataFrame helpers
 # ---------------------------------------------------------------------------
 
 OBS_COLUMNS_CPI   = ["date", "series_id", "series_name", "value", "period_type", "ons_title"]
 OBS_COLUMNS_HPI   = ["date", "region_name", "average_price", "index", "monthly_change_pct", "annual_change_pct"]
 OBS_COLUMNS_WAGES = ["date", "series_id", "series_name", "value", "period_type"]
 FORECAST_COLUMNS  = ["dataset_id", "series_id", "forecast_date", "target_date", "value", "lower_bound", "upper_bound", "model_name"]
+
+# Empty sentinel frames — returned on fetch failure so chart code never
+# has to handle None. Columns match the real schema so .empty checks work.
+_EMPTY: dict[str, pd.DataFrame] = {
+    "cpi":      pd.DataFrame(columns=OBS_COLUMNS_CPI),
+    "hpi":      pd.DataFrame(columns=OBS_COLUMNS_HPI),
+    "wages":    pd.DataFrame(columns=OBS_COLUMNS_WAGES),
+    "forecast": pd.DataFrame(columns=FORECAST_COLUMNS),
+}
 
 
 def _to_frame(rows: list[dict], columns: list[str], date_columns: list[str]) -> pd.DataFrame:
@@ -114,13 +197,15 @@ def _to_frame(rows: list[dict], columns: list[str], date_columns: list[str]) -> 
     return df
 
 
-# Supabase/PostgREST caps responses at 1000 rows by default. All three
-# observation tables are well under 20 000 rows even at full history, so
-# requesting 20 000 is a safe ceiling that avoids silent truncation.
-_MAX_ROWS = 20_000
+# ---------------------------------------------------------------------------
+# Public fetch functions
+#
+# Each raises DataFetchError on failure — callers in app.py are responsible
+# for catching it and displaying a friendly st.error banner.
+# show_spinner is enabled so users see feedback on cold cache loads.
+# ---------------------------------------------------------------------------
 
-
-@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Loading inflation data…")
 def fetch_cpi(series_id: str | None = None) -> pd.DataFrame:
     filters = {"series_id": f"eq.{series_id}"} if series_id else None
     rows = _request("cpi_observations", _build_params(
@@ -130,7 +215,7 @@ def fetch_cpi(series_id: str | None = None) -> pd.DataFrame:
     return _to_frame(rows, OBS_COLUMNS_CPI, ["date"])
 
 
-@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Loading house price data…")
 def fetch_hpi(region_name: str | None = None) -> pd.DataFrame:
     filters = {"region_name": f"eq.{region_name}"} if region_name else None
     rows = _request("hpi_observations", _build_params(
@@ -140,7 +225,7 @@ def fetch_hpi(region_name: str | None = None) -> pd.DataFrame:
     return _to_frame(rows, OBS_COLUMNS_HPI, ["date"])
 
 
-@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Loading wages data…")
 def fetch_wages(series_id: str | None = None) -> pd.DataFrame:
     filters = {"series_id": f"eq.{series_id}"} if series_id else None
     rows = _request("wages_observations", _build_params(
@@ -150,7 +235,7 @@ def fetch_wages(series_id: str | None = None) -> pd.DataFrame:
     return _to_frame(rows, OBS_COLUMNS_WAGES, ["date"])
 
 
-@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner=False)
+@st.cache_data(ttl=CACHE_TTL_SECONDS, show_spinner="Loading forecast data…")
 def fetch_latest_forecast(dataset_id: str, series_id: str) -> pd.DataFrame:
     """
     Return only the most recent forecast run for one series.
@@ -158,10 +243,6 @@ def fetch_latest_forecast(dataset_id: str, series_id: str) -> pd.DataFrame:
     The forecasts table keeps every historical run (so we can plot how
     predictions evolved over time). For the default chart we want the latest
     set of predictions only, found by filtering on the max forecast_date.
-
-    We do this client-side instead of with a window-function view because
-    the table is small (<1k rows/year) and Supabase's free tier discourages
-    custom views.
     """
     rows = _request("forecasts", _build_params(
         select=",".join(FORECAST_COLUMNS),
@@ -173,3 +254,39 @@ def fetch_latest_forecast(dataset_id: str, series_id: str) -> pd.DataFrame:
         return df
     latest = df["forecast_date"].max()
     return df[df["forecast_date"] == latest].sort_values("target_date").reset_index(drop=True)
+
+
+# ---------------------------------------------------------------------------
+# Safe wrappers
+#
+# Used in app.py wherever a fetch failure should silently return empty data
+# (e.g. sidebar region list) rather than propagating an exception.
+# ---------------------------------------------------------------------------
+
+def safe_fetch_hpi(region_name: str | None = None) -> tuple[pd.DataFrame, str | None]:
+    """Returns (dataframe, error_message). error_message is None on success."""
+    try:
+        return fetch_hpi(region_name), None
+    except DataFetchError as exc:
+        return _EMPTY["hpi"], str(exc)
+
+
+def safe_fetch_cpi(series_id: str | None = None) -> tuple[pd.DataFrame, str | None]:
+    try:
+        return fetch_cpi(series_id), None
+    except DataFetchError as exc:
+        return _EMPTY["cpi"], str(exc)
+
+
+def safe_fetch_wages(series_id: str | None = None) -> tuple[pd.DataFrame, str | None]:
+    try:
+        return fetch_wages(series_id), None
+    except DataFetchError as exc:
+        return _EMPTY["wages"], str(exc)
+
+
+def safe_fetch_latest_forecast(dataset_id: str, series_id: str) -> tuple[pd.DataFrame, str | None]:
+    try:
+        return fetch_latest_forecast(dataset_id, series_id), None
+    except DataFetchError as exc:
+        return _EMPTY["forecast"], str(exc)

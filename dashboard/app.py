@@ -23,10 +23,10 @@ from charts import (
     regional_bar_chart,
 )
 from db import (
-    fetch_cpi,
-    fetch_hpi,
-    fetch_latest_forecast,
-    fetch_wages,
+    safe_fetch_cpi,
+    safe_fetch_hpi,
+    safe_fetch_latest_forecast,
+    safe_fetch_wages,
 )
 
 # ---------------------------------------------------------------------------
@@ -78,7 +78,9 @@ with st.sidebar:
 
     # Housing region
     st.subheader("Housing region")
-    _all_hpi_regions = fetch_hpi()
+    _all_hpi_regions, _hpi_load_err = safe_fetch_hpi()
+    if _hpi_load_err:
+        st.warning(f"⚠️ Could not load region list: {_hpi_load_err}")
     if not _all_hpi_regions.empty:
         _regions = sorted(_all_hpi_regions["region_name"].dropna().unique().tolist())
         sb_region: str = st.selectbox(
@@ -182,6 +184,11 @@ def _glossary(terms: dict[str, str]) -> None:
             st.markdown(f"**{term}** — {explanation}")
 
 
+def _show_fetch_error(message: str) -> None:
+    """Render a friendly error banner for a failed data fetch."""
+    st.error(f"⚠️ {message}")
+
+
 # ---------------------------------------------------------------------------
 # Tabs
 # ---------------------------------------------------------------------------
@@ -200,9 +207,12 @@ with tab_overview:
         "Use the tabs above for the full history and forecasts."
     )
 
-    cpi_all   = fetch_cpi()
-    wages_all = fetch_wages()
-    hpi_uk    = fetch_hpi(region_name="United Kingdom")
+    cpi_all,  _err_cpi   = safe_fetch_cpi()
+    wages_all, _err_wages = safe_fetch_wages()
+    hpi_uk,   _err_hpi   = safe_fetch_hpi(region_name="United Kingdom")
+    for _err in (_err_cpi, _err_wages, _err_hpi):
+        if _err:
+            _show_fetch_error(_err)
 
     # --- KPI cards ----------------------------------------------------------
     cols = st.columns(3)
@@ -326,7 +336,9 @@ with tab_cpi:
         "means prices are rising too fast; below means the economy may be sluggish."
     )
 
-    df = fetch_cpi()
+    df, _err_cpi_tab = safe_fetch_cpi()
+    if _err_cpi_tab:
+        _show_fetch_error(_err_cpi_tab)
     if df.empty:
         st.info("No CPI data yet. The pipeline runs monthly — check back after the next ONS release.")
     else:
@@ -366,7 +378,9 @@ with tab_cpi:
         "Enter a starting year and amount to see what it is worth in today's prices."
     )
 
-    cpi_index = fetch_cpi(series_id="D7BT")
+    cpi_index, _err_cpi_calc = safe_fetch_cpi(series_id="D7BT")
+    if _err_cpi_calc:
+        _show_fetch_error(_err_cpi_calc)
     if not cpi_index.empty:
         cpi_index["date"] = pd.to_datetime(cpi_index["date"])
         available_years = sorted(cpi_index["date"].dt.year.unique().tolist())
@@ -531,8 +545,11 @@ with tab_hpi:
         "Green = broadly affordable · Orange = stretched · Red = crisis territory."
     )
 
-    wages_for_affordability = fetch_wages(series_id="KAB9")
-    hpi_for_affordability   = fetch_hpi(region_name="United Kingdom")
+    wages_for_affordability, _err_aff_w = safe_fetch_wages(series_id="KAB9")
+    hpi_for_affordability,   _err_aff_h = safe_fetch_hpi(region_name="United Kingdom")
+    for _err in (_err_aff_w, _err_aff_h):
+        if _err:
+            _show_fetch_error(_err)
 
     if not wages_for_affordability.empty and not hpi_for_affordability.empty:
         st.plotly_chart(
@@ -556,8 +573,11 @@ with tab_hpi:
         "**above 45%** is considered unaffordable by most lenders."
     )
 
-    mort_wages = fetch_wages(series_id="KAB9")
-    mort_hpi   = fetch_hpi(region_name="United Kingdom")
+    mort_wages, _err_mort_w = safe_fetch_wages(series_id="KAB9")
+    mort_hpi,   _err_mort_h = safe_fetch_hpi(region_name="United Kingdom")
+    for _err in (_err_mort_w, _err_mort_h):
+        if _err:
+            _show_fetch_error(_err)
 
     if not mort_wages.empty and not mort_hpi.empty:
         # Current values for the instant calculator.
@@ -663,7 +683,9 @@ with tab_wages:
         "means workers are genuinely better off."
     )
 
-    df = fetch_wages()
+    df, _err_wages_tab = safe_fetch_wages()
+    if _err_wages_tab:
+        _show_fetch_error(_err_wages_tab)
     if df.empty:
         st.info("No wages data yet.")
     else:
@@ -697,8 +719,11 @@ with tab_wages:
         "salary number goes up."
     )
 
-    cpi_rate = fetch_cpi(series_id="D7G7")   # CPI 12-month rate
-    nom_wages = fetch_wages(series_id="KAB9") # nominal total pay
+    cpi_rate,  _err_cpi_w  = safe_fetch_cpi(series_id="D7G7")   # CPI 12-month rate
+    nom_wages, _err_nom_w  = safe_fetch_wages(series_id="KAB9") # nominal total pay
+    for _err in (_err_cpi_w, _err_nom_w):
+        if _err:
+            _show_fetch_error(_err)
 
     if not cpi_rate.empty and not nom_wages.empty:
         # Compute year-on-year % wage growth.
@@ -788,11 +813,14 @@ with tab_forecast:
     choice = st.selectbox("Series", list(labels.keys()), key="forecast_select")
     dataset_id, series_id, _ = labels[choice]
 
-    forecast_df = fetch_latest_forecast(dataset_id, series_id)
-    history_df  = (
-        fetch_cpi(series_id=series_id) if dataset_id == "cpi"
-        else fetch_wages(series_id=series_id)
-    )
+    forecast_df, _err_fc = safe_fetch_latest_forecast(dataset_id, series_id)
+    if dataset_id == "cpi":
+        history_df, _err_hist = safe_fetch_cpi(series_id=series_id)
+    else:
+        history_df, _err_hist = safe_fetch_wages(series_id=series_id)
+    for _err in (_err_fc, _err_hist):
+        if _err:
+            _show_fetch_error(_err)
 
     if history_df.empty:
         st.info("No history yet for this series.")
