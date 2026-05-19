@@ -668,7 +668,13 @@ with tab_wages:
         # Compute year-on-year % wage growth.
         nom_sorted = nom_wages.sort_values("date").copy()
         nom_sorted["date"] = pd.to_datetime(nom_sorted["date"])
-        nom_sorted = nom_sorted.set_index("date").resample("MS").mean().reset_index()
+        nom_sorted = (
+            nom_sorted[["date", "value"]]
+            .set_index("date")
+            .resample("MS")
+            .mean()
+            .reset_index()
+        )
         nom_sorted["wage_growth"] = nom_sorted["value"].pct_change(12) * 100
         nom_sorted = nom_sorted.dropna(subset=["wage_growth"])
 

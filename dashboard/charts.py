@@ -204,8 +204,8 @@ def mortgage_history_chart(
     hpi["date"]   = pd.to_datetime(hpi["date"])
     wages["date"] = pd.to_datetime(wages["date"])
 
-    hpi   = hpi.set_index("date").resample("MS").mean()
-    wages = wages.set_index("date").resample("MS").mean()
+    hpi   = hpi.set_index("date")[["average_price"]].resample("MS").mean()
+    wages = wages.set_index("date")[["value"]].resample("MS").mean()
     merged = hpi.join(wages, how="inner").dropna().reset_index()
 
     # Standard repayment mortgage formula: M = P·r(1+r)^n / ((1+r)^n − 1)
@@ -484,13 +484,13 @@ def affordability_chart(
     hpi["date"]   = pd.to_datetime(hpi["date"])
     wages["date"] = pd.to_datetime(wages["date"])
 
-    # Merge on nearest month — HPI and wages may not align perfectly.
-    hpi   = hpi.set_index("date").resample("MS").mean()
-    wages = wages.set_index("date").resample("MS").mean()
+    # Select only numeric columns before resampling to avoid "mean on str" errors.
+    hpi   = hpi.set_index("date")[["average_price"]].resample("MS").mean()
+    wages = wages.set_index("date")[["value"]].resample("MS").mean()
 
     merged = hpi.join(wages, how="inner").dropna()
-    merged["annual_wages"]      = merged["value"] * 52
-    merged["affordability"]     = merged["average_price"] / merged["annual_wages"]
+    merged["annual_wages"]  = merged["value"] * 52
+    merged["affordability"] = merged["average_price"] / merged["annual_wages"]
     merged = merged.reset_index()
 
     plot_df = _apply_time_filter(merged, "date", years)
