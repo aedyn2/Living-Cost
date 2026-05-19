@@ -298,6 +298,13 @@ with tab_overview:
             ),
             use_container_width=True,
         )
+        st.download_button(
+            "⬇️ Download CPI data (CSV)",
+            data=cpi_all.to_csv(index=False),
+            file_name="cpi_all_series.csv",
+            mime="text/csv",
+            key="dl_overview_cpi",
+        )
 
     _glossary({
         "CPI (Consumer Prices Index)": (
@@ -366,6 +373,13 @@ with tab_cpi:
             ),
             use_container_width=True,
         )
+        st.download_button(
+            "⬇️ Download CSV",
+            data=selected.to_csv(index=False),
+            file_name=f"cpi_{options[choice]}.csv",
+            mime="text/csv",
+            key="dl_cpi_series",
+        )
 
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
@@ -422,6 +436,13 @@ with tab_cpi:
             st.plotly_chart(
                 cumulative_inflation_chart(cpi_index, start_year=start_year, amount=amount),
                 use_container_width=True,
+            )
+            st.download_button(
+                "⬇️ Download CPI index (CSV)",
+                data=cpi_index.to_csv(index=False),
+                file_name="cpi_d7bt_index.csv",
+                mime="text/csv",
+                key="dl_cpi_calculator",
             )
 
     _glossary({
@@ -501,6 +522,13 @@ with tab_hpi:
                 ),
                 use_container_width=True,
             )
+        st.download_button(
+            f"⬇️ Download {region} HPI data (CSV)",
+            data=selected.to_csv(index=False),
+            file_name=f"hpi_{region.lower().replace(' ', '_')}.csv",
+            mime="text/csv",
+            key="dl_hpi_region",
+        )
 
     # --- Regional comparison ------------------------------------------------
     st.divider()
@@ -532,6 +560,13 @@ with tab_hpi:
             ),
             use_container_width=True,
         )
+        st.download_button(
+            "⬇️ Download all regions HPI data (CSV)",
+            data=_all_hpi_regions.to_csv(index=False),
+            file_name="hpi_all_regions.csv",
+            mime="text/csv",
+            key="dl_hpi_regional",
+        )
 
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
@@ -559,6 +594,17 @@ with tab_hpi:
                 years=sb_years,
             ),
             use_container_width=True,
+        )
+        _aff_download = hpi_for_affordability[["date", "average_price"]].merge(
+            wages_for_affordability[["date", "value"]].rename(columns={"value": "avg_weekly_wages"}),
+            on="date", how="inner",
+        )
+        st.download_button(
+            "⬇️ Download affordability data (CSV)",
+            data=_aff_download.to_csv(index=False),
+            file_name="affordability_hpi_wages.csv",
+            mime="text/csv",
+            key="dl_affordability",
         )
     else:
         st.info("Affordability chart requires both HPI and wages data.")
@@ -638,6 +684,17 @@ with tab_hpi:
             ),
             use_container_width=True,
         )
+        _mort_download = mort_hpi[["date", "average_price"]].merge(
+            mort_wages[["date", "value"]].rename(columns={"value": "avg_weekly_wages"}),
+            on="date", how="inner",
+        )
+        st.download_button(
+            "⬇️ Download mortgage data (CSV)",
+            data=_mort_download.to_csv(index=False),
+            file_name="mortgage_hpi_wages.csv",
+            mime="text/csv",
+            key="dl_mortgage",
+        )
         st.caption(
             "This chart uses the **same deposit %, interest rate, and term** you selected above, "
             "applied to the average house price and average wages at each point in history. "
@@ -706,6 +763,13 @@ with tab_wages:
             ),
             use_container_width=True,
         )
+        st.download_button(
+            "⬇️ Download CSV",
+            data=selected.to_csv(index=False),
+            file_name=f"wages_{options[choice]}.csv",
+            mime="text/csv",
+            key="dl_wages_series",
+        )
 
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
@@ -755,6 +819,17 @@ with tab_wages:
                 years=sb_years,
             ),
             use_container_width=True,
+        )
+        _overlay_download = nom_sorted[["date", "wage_growth"]].merge(
+            cpi_rate[["date", "value"]].rename(columns={"value": "cpi_rate_pct"}),
+            on="date", how="inner",
+        )
+        st.download_button(
+            "⬇️ Download wages vs inflation (CSV)",
+            data=_overlay_download.to_csv(index=False),
+            file_name="wages_vs_inflation.csv",
+            mime="text/csv",
+            key="dl_wages_inflation",
         )
         st.caption(
             "Both lines use the same % scale. "
@@ -853,6 +928,13 @@ with tab_forecast:
                 forecast_df[["target_date", "value", "lower_bound", "upper_bound", "model_name"]],
                 use_container_width=True, hide_index=True,
             )
+        st.download_button(
+            "⬇️ Download forecast (CSV)",
+            data=forecast_df.to_csv(index=False),
+            file_name=f"forecast_{dataset_id}_{series_id}.csv",
+            mime="text/csv",
+            key="dl_forecast",
+        )
 
     _glossary({
         "ARIMA model": (
