@@ -18,6 +18,7 @@ from charts import (
     dual_axis_chart,
     forecast_overlay_chart,
     line_chart,
+    mortgage_history_chart,
     multi_series_chart,
     regional_bar_chart,
 )
@@ -504,6 +505,87 @@ with tab_hpi:
         )
     else:
         st.info("Affordability chart requires both HPI and wages data.")
+
+    # --- Mortgage affordability calculator ---------------------------------
+    st.divider()
+    st.subheader("🏦 Mortgage affordability calculator")
+    st.markdown(
+        "How much of your monthly salary would a mortgage on the average UK home cost? "
+        "Adjust the inputs to match your situation. "
+        "**Under 30%** of gross pay is generally considered affordable; "
+        "**above 45%** is considered unaffordable by most lenders."
+    )
+
+    mort_wages = fetch_wages(series_id="KAB9")
+    mort_hpi   = fetch_hpi(region_name="United Kingdom")
+
+    if not mort_wages.empty and not mort_hpi.empty:
+        # Current values for the instant calculator.
+        latest_price  = mort_hpi.sort_values("date").iloc[-1]["average_price"]
+        latest_wages  = mort_wages.sort_values("date").iloc[-1]["value"]
+        latest_month  = pd.to_datetime(mort_hpi.sort_values("date").iloc[-1]["date"])
+
+        mc1, mc2, mc3 = st.columns(3)
+        deposit_pct  = mc1.slider("Deposit (%)",    min_value=5,   max_value=40,  value=10, step=5,   key="mort_deposit")
+        term_years   = mc2.selectbox("Mortgage term", [15, 20, 25, 30], index=2,             key="mort_term")
+        annual_rate  = mc3.number_input("Interest rate (%)", min_value=0.5, max_value=15.0,
+                                        value=4.5, step=0.25, format="%.2f",                 key="mort_rate")
+
+        # Instant calculation.
+        deposit_amt    = latest_price * deposit_pct / 100
+        loan           = latest_price - deposit_amt
+        monthly_rate   = (annual_rate / 100) / 12
+        n              = term_years * 12
+        factor         = (
+            (monthly_rate * (1 + monthly_rate) ** n) / ((1 + monthly_rate) ** n - 1)
+            if monthly_rate > 0 else 1 / n
+        )
+        monthly_payment  = loan * factor
+        monthly_gross    = latest_wages * 52 / 12
+        pct_of_wages     = monthly_payment / monthly_gross * 100
+
+        # Traffic light.
+        if pct_of_wages <= 30:
+            verdict = "🟢 Affordable"
+            verdict_detail = "Monthly payments are within the broadly affordable range."
+        elif pct_of_wages <= 45:
+            verdict = "🟡 Stretched"
+            verdict_detail = "Payments are manageable but leave little financial headroom."
+        else:
+            verdict = "🔴 Unaffordable"
+            verdict_detail = "Payments exceed what most lenders consider sustainable."
+
+        res1, res2, res3, res4 = st.columns(4)
+        res1.metric("Average UK house price",  f"£{latest_price:,.0f}",
+                    help=f"As of {latest_month:%B %Y}")
+        res2.metric("Deposit needed",          f"£{deposit_amt:,.0f}",
+                    help=f"{deposit_pct}% of purchase price")
+        res3.metric("Monthly mortgage payment", f"£{monthly_payment:,.0f}",
+                    help=f"Repayment over {term_years} years at {annual_rate:.2f}%")
+        res4.metric("% of gross monthly wages", f"{pct_of_wages:.1f}%",
+                    help=f"Based on average gross wages of £{monthly_gross:,.0f}/month")
+
+        st.info(f"**{verdict}** — {verdict_detail}")
+
+        # Historical chart.
+        mort_years = _time_range_selector("mortgage")
+        st.plotly_chart(
+            mortgage_history_chart(
+                mort_hpi, mort_wages,
+                deposit_pct=deposit_pct,
+                annual_rate_pct=annual_rate,
+                term_years=term_years,
+                years=mort_years,
+            ),
+            use_container_width=True,
+        )
+        st.caption(
+            "This chart uses the **same deposit %, interest rate, and term** you selected above, "
+            "applied to the average house price and average wages at each point in history. "
+            "It shows how affordability has changed over time — independent of today's interest rates."
+        )
+    else:
+        st.info("Requires both HPI and wages data.")
 
     _glossary({
         "House Price Index (HPI)": (

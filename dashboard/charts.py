@@ -172,6 +172,100 @@ def multi_series_chart(
     return fig
 
 
+def mortgage_history_chart(
+    hpi_df: pd.DataFrame,
+    wages_df: pd.DataFrame,
+    *,
+    deposit_pct: float = 10.0,
+    annual_rate_pct: float = 4.5,
+    term_years: int = 25,
+    years: int | None = None,
+    events: bool = True,
+) -> go.Figure:
+    """
+    Historical chart: if you had bought the average UK home at each point in
+    time (with the given deposit % and interest rate), what % of gross monthly
+    wages would your mortgage payment have been?
+
+    A rising line = housing becoming less affordable over time.
+    Reference bands: green ≤30%, amber 30–45%, red >45%.
+
+    Parameters
+    ----------
+    deposit_pct      : deposit as % of purchase price (e.g. 10 for 10%)
+    annual_rate_pct  : annual mortgage interest rate (e.g. 4.5 for 4.5%)
+    term_years       : repayment mortgage term in years
+    """
+    if hpi_df.empty or wages_df.empty:
+        return go.Figure()
+
+    hpi   = hpi_df[["date", "average_price"]].copy()
+    wages = wages_df[["date", "value"]].copy()
+    hpi["date"]   = pd.to_datetime(hpi["date"])
+    wages["date"] = pd.to_datetime(wages["date"])
+
+    hpi   = hpi.set_index("date").resample("MS").mean()
+    wages = wages.set_index("date").resample("MS").mean()
+    merged = hpi.join(wages, how="inner").dropna().reset_index()
+
+    # Standard repayment mortgage formula: M = P·r(1+r)^n / ((1+r)^n − 1)
+    monthly_rate = (annual_rate_pct / 100) / 12
+    n_payments   = term_years * 12
+    factor = (
+        (monthly_rate * (1 + monthly_rate) ** n_payments)
+        / ((1 + monthly_rate) ** n_payments - 1)
+        if monthly_rate > 0
+        else 1 / n_payments
+    )
+
+    merged["loan"]            = merged["average_price"] * (1 - deposit_pct / 100)
+    merged["monthly_payment"] = merged["loan"] * factor
+    merged["monthly_wages"]   = merged["value"] * 52 / 12   # weekly → monthly
+    merged["pct_of_wages"]    = merged["monthly_payment"] / merged["monthly_wages"] * 100
+
+    plot_df = _apply_time_filter(merged, "date", years)
+
+    fig = go.Figure()
+
+    # Reference bands.
+    fig.add_hrect(y0=0,  y1=30, fillcolor="rgba(44,160,44,0.07)",  line_width=0,
+                  annotation_text="Affordable (≤30%)", annotation_position="right",
+                  annotation_font_size=10, annotation_font_color="green")
+    fig.add_hrect(y0=30, y1=45, fillcolor="rgba(255,165,0,0.07)",  line_width=0,
+                  annotation_text="Stretched (30–45%)", annotation_position="right",
+                  annotation_font_size=10, annotation_font_color="orange")
+    fig.add_hrect(y0=45, y1=200, fillcolor="rgba(214,39,40,0.07)", line_width=0,
+                  annotation_text="Unaffordable (>45%)", annotation_position="right",
+                  annotation_font_size=10, annotation_font_color="red")
+
+    fig.add_trace(go.Scatter(
+        x=plot_df["date"],
+        y=plot_df["pct_of_wages"],
+        mode="lines",
+        name="Mortgage as % of gross wages",
+        line={"color": HISTORY_COLOR, "width": 2},
+        hovertemplate=(
+            "%{x|%b %Y}<br>"
+            "<b>%{y:.1f}%</b> of gross monthly wages<extra></extra>"
+        ),
+    ))
+
+    if events:
+        _add_event_lines(fig, plot_df, "date")
+
+    fig.update_layout(
+        title=(
+            f"Monthly mortgage cost as % of gross wages "
+            f"({deposit_pct:.0f}% deposit · {annual_rate_pct:.1f}% rate · {term_years}yr term)"
+        ),
+        xaxis_title="Date",
+        yaxis_title="% of gross monthly wages",
+        margin={"l": 50, "r": 100, "t": 60, "b": 40},
+        hovermode="x unified",
+    )
+    return fig
+
+
 def regional_bar_chart(
     df: pd.DataFrame,
     *,
