@@ -10,6 +10,7 @@ Deployment: Render free-tier web service. See dashboard/README.md for setup.
 
 from __future__ import annotations
 
+import pandas as pd
 import streamlit as st
 from charts import forecast_overlay_chart, line_chart, multi_series_chart
 from db import (
@@ -30,17 +31,13 @@ st.set_page_config(
 
 st.title("UK Cost of Living")
 st.caption(
-    "Inflation, housing, and wages from the Office for National Statistics, "
-    "with monthly ARIMA forecasts. "
-    "Data refreshes automatically when ONS publishes a new month."
+    "Inflation, housing, and wages data from the Office for National Statistics. "
+    "Updated automatically each month when ONS publishes new figures."
 )
 
 
 # ---------------------------------------------------------------------------
-# Series selector helpers
-#
-# Picking a series_id from a dropdown of "name (id)" labels keeps the URL
-# query-string-free and avoids hard-coding labels in two places.
+# Helpers
 # ---------------------------------------------------------------------------
 
 def _series_options(df, id_col: str, name_col: str) -> dict[str, str]:
@@ -56,6 +53,72 @@ def _series_options(df, id_col: str, name_col: str) -> dict[str, str]:
     return {f"{name} ({sid})": sid for sid, name in pairs}
 
 
+def _time_range_selector(key: str) -> int | None:
+    """
+    Render a row of preset time-range buttons (1Y / 5Y / 10Y / 20Y / All).
+    Returns the selected number of years, or None for All.
+    """
+    labels  = ["1Y", "5Y", "10Y", "20Y", "All"]
+    values  = [1,    5,    10,    20,    None ]
+    default = 2  # index → "10Y"
+
+    if f"_range_{key}" not in st.session_state:
+        st.session_state[f"_range_{key}"] = default
+
+    cols = st.columns(len(labels) + 6)  # left-align buttons
+    for i, (label, val) in enumerate(zip(labels, values)):
+        is_active = st.session_state[f"_range_{key}"] == i
+        if cols[i].button(
+            label,
+            key=f"_btn_{key}_{i}",
+            type="primary" if is_active else "secondary",
+            use_container_width=True,
+        ):
+            st.session_state[f"_range_{key}"] = i
+
+    return values[st.session_state[f"_range_{key}"]]
+
+
+def _delta_str(current: float, past: float, prefix: str = "") -> str:
+    """Return a formatted delta string, e.g. '+12.3%' or '−£5,200'."""
+    diff = current - past
+    sign = "+" if diff >= 0 else "−"
+    return f"{sign}{prefix}{abs(diff):,.1f}"
+
+
+def _yoy_and_5y(df: pd.DataFrame, value_col: str) -> tuple[float | None, float | None]:
+    """
+    Return (year-on-year change, 5-year change) for a sorted single-series df.
+    Returns None if not enough history.
+    """
+    if df.empty:
+        return None, None
+    df = df.sort_values("date")
+    latest_val  = df[value_col].iloc[-1]
+    latest_date = pd.to_datetime(df["date"].iloc[-1])
+
+    def _find_nearest(target_date):
+        diffs = (pd.to_datetime(df["date"]) - target_date).abs()
+        idx = diffs.idxmin()
+        if diffs[idx] > pd.Timedelta(days=90):
+            return None
+        return df.loc[idx, value_col]
+
+    val_1y = _find_nearest(latest_date - pd.DateOffset(years=1))
+    val_5y = _find_nearest(latest_date - pd.DateOffset(years=5))
+
+    yoy = (latest_val - val_1y) if val_1y is not None else None
+    y5  = (latest_val - val_5y) if val_5y is not None else None
+    return yoy, y5
+
+
+def _glossary(terms: dict[str, str]) -> None:
+    """Render a collapsible glossary of terms in plain English."""
+    with st.expander("📖 What do these terms mean?", expanded=False):
+        for term, explanation in terms.items():
+            st.markdown(f"**{term}** — {explanation}")
+
+
 # ---------------------------------------------------------------------------
 # Tabs
 # ---------------------------------------------------------------------------
@@ -64,94 +127,232 @@ tab_overview, tab_cpi, tab_hpi, tab_wages, tab_forecast = st.tabs(
     ["Overview", "Inflation (CPI)", "Housing (HPI)", "Wages", "Forecasts"]
 )
 
-# ----- Overview ------------------------------------------------------------
+# ===========================================================================
+# OVERVIEW
+# ===========================================================================
 with tab_overview:
     st.header("Overview")
     st.markdown(
         "Headline indicators at the most recent published month. "
-        "Use the tabs above for full series and forecasts."
+        "Use the tabs above for the full history and forecasts."
     )
 
-    cpi_all = fetch_cpi()
+    cpi_all   = fetch_cpi()
     wages_all = fetch_wages()
-    hpi_uk = fetch_hpi(region_name="United Kingdom")
+    hpi_uk    = fetch_hpi(region_name="United Kingdom")
 
+    # --- KPI cards ----------------------------------------------------------
     cols = st.columns(3)
+
+    # CPI card
     if not cpi_all.empty:
-        latest_cpi = cpi_all.sort_values("date").iloc[-1]
-        cols[0].metric(
-            label=f"CPI — {latest_cpi['series_name']}",
-            value=f"{latest_cpi['value']:.2f}",
-            help=f"As of {latest_cpi['date']:%B %Y}",
-        )
+        d7bt = cpi_all[cpi_all["series_id"] == "D7BT"].sort_values("date")
+        if not d7bt.empty:
+            latest_cpi = d7bt.iloc[-1]
+            yoy, y5 = _yoy_and_5y(d7bt, "value")
+            cols[0].metric(
+                label="CPI — All Items Index (2015 = 100)",
+                value=f"{latest_cpi['value']:.1f}",
+                delta=f"{yoy:+.1f} vs last year" if yoy is not None else None,
+                help=(
+                    f"As of {pd.to_datetime(latest_cpi['date']):%B %Y}. "
+                    "A value above 100 means prices are higher than in 2015."
+                ),
+            )
+            if yoy is not None:
+                cols[0].caption(
+                    f"{'🔴 Prices rising' if yoy > 0 else '🟢 Prices falling'} "
+                    f"— up {yoy:+.1f} points in the last year"
+                    + (f", up {y5:+.1f} points over 5 years" if y5 is not None else "")
+                )
+
+    # Wages card
     if not wages_all.empty:
-        latest_wages = wages_all.sort_values("date").iloc[-1]
-        cols[1].metric(
-            label=f"Wages — {latest_wages['series_name']}",
-            value=f"£{latest_wages['value']:.2f}",
-            help=f"As of {latest_wages['date']:%B %Y}",
-        )
+        kab9 = wages_all[wages_all["series_id"] == "KAB9"].sort_values("date")
+        if not kab9.empty:
+            latest_wages = kab9.iloc[-1]
+            yoy, y5 = _yoy_and_5y(kab9, "value")
+            cols[1].metric(
+                label="Average Weekly Earnings — Total Pay (real)",
+                value=f"£{latest_wages['value']:,.0f}",
+                delta=f"£{yoy:+.0f} vs last year" if yoy is not None else None,
+                help=(
+                    f"As of {pd.to_datetime(latest_wages['date']):%B %Y}. "
+                    "'Real' means adjusted for inflation — this is what your "
+                    "pay is actually worth in today's money."
+                ),
+            )
+            if yoy is not None:
+                cols[1].caption(
+                    f"{'🟢 Real wages rising' if yoy > 0 else '🔴 Real wages falling'} "
+                    f"— {'up' if yoy > 0 else 'down'} £{abs(yoy):.0f}/week vs last year"
+                )
+
+    # House price card
     if not hpi_uk.empty:
         latest_hpi = hpi_uk.sort_values("date").iloc[-1]
+        yoy_hpi, y5_hpi = _yoy_and_5y(hpi_uk, "average_price")
+        ann_chg = latest_hpi.get("annual_change_pct")
         cols[2].metric(
-            label="UK avg house price",
+            label="UK Average House Price",
             value=f"£{latest_hpi['average_price']:,.0f}",
             delta=(
-                f"{latest_hpi['annual_change_pct']:+.1f}% YoY"
-                if latest_hpi["annual_change_pct"] is not None else None
+                f"{ann_chg:+.1f}% YoY" if ann_chg is not None and not pd.isna(ann_chg)
+                else (f"£{yoy_hpi:+,.0f} vs last year" if yoy_hpi is not None else None)
             ),
-            help=f"As of {latest_hpi['date']:%B %Y}",
+            help=f"As of {pd.to_datetime(latest_hpi['date']):%B %Y}.",
         )
+        if yoy_hpi is not None:
+            cols[2].caption(
+                f"{'🔴 Rising' if yoy_hpi > 0 else '🟢 Falling'} — "
+                f"{'up' if yoy_hpi > 0 else 'down'} £{abs(yoy_hpi):,.0f} vs last year"
+                + (f", {'up' if y5_hpi > 0 else 'down'} £{abs(y5_hpi):,.0f} over 5 years"
+                   if y5_hpi is not None else "")
+            )
 
+    st.divider()
+
+    # --- Overview chart -----------------------------------------------------
+    st.subheader("CPI — all tracked series (last 10 years)")
     if not cpi_all.empty:
         st.plotly_chart(
             multi_series_chart(
                 cpi_all,
                 x="date", y="value", series_col="series_name",
-                title="CPI — all tracked series",
+                title="",
                 y_label="Value",
+                years=10,
             ),
             use_container_width=True,
         )
 
-# ----- CPI -----------------------------------------------------------------
+    _glossary({
+        "CPI (Consumer Prices Index)": (
+            "Measures how much a typical 'basket' of goods and services costs — "
+            "food, clothes, energy, transport, etc. If CPI rises, your money buys less."
+        ),
+        "CPIH": (
+            "Like CPI but also includes the cost of owning a home (mortgage interest, etc.). "
+            "The ONS considers this the most comprehensive measure of inflation."
+        ),
+        "RPI (Retail Prices Index)": (
+            "An older measure of inflation, calculated slightly differently to CPI. "
+            "Still used for some train fares, student loan interest, and index-linked bonds."
+        ),
+        "Index (2015 = 100)": (
+            "Prices are set to 100 in 2015. A value of 130 means prices are 30% higher "
+            "than they were in 2015. This makes it easy to compare across time."
+        ),
+        "Real vs Nominal": (
+            "'Nominal' is the actual number (e.g. your salary in pounds). "
+            "'Real' adjusts for inflation — it shows whether you are genuinely "
+            "better or worse off, not just whether the number is bigger."
+        ),
+    })
+
+
+# ===========================================================================
+# CPI TAB
+# ===========================================================================
 with tab_cpi:
-    st.header("Inflation")
+    st.header("Inflation (CPI)")
+    st.markdown(
+        "The **Consumer Prices Index** measures how much everyday items cost compared "
+        "to a fixed point in the past. When inflation is high, your money buys less. "
+        "The Bank of England aims to keep the **12-month rate at 2%** — above that "
+        "means prices are rising too fast; below means the economy may be sluggish."
+    )
+
     df = fetch_cpi()
     if df.empty:
         st.info("No CPI data yet. The pipeline runs monthly — check back after the next ONS release.")
     else:
         options = _series_options(df, "series_id", "series_name")
-        choice = st.selectbox("Series", list(options.keys()), key="cpi_select")
+        choice  = st.selectbox("Series", list(options.keys()), key="cpi_select")
         selected = df[df["series_id"] == options[choice]].sort_values("date")
+
+        years = _time_range_selector("cpi")
+
+        # Show the 2% target line only for the 12-month rate series.
+        is_rate_series = "12-month" in choice.lower() or "rate" in choice.lower()
+        ref_line  = 2.0 if is_rate_series else None
+        ref_label = "Bank of England 2% target" if is_rate_series else None
 
         st.plotly_chart(
             line_chart(
                 selected, x="date", y="value",
-                title=f"{choice}", y_label="Value",
+                title=choice,
+                y_label="%" if is_rate_series else "Index value",
+                years=years,
+                reference_line=ref_line,
+                reference_label=ref_label,
             ),
             use_container_width=True,
         )
+
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
 
-# ----- Housing -------------------------------------------------------------
+    _glossary({
+        "CPI 12-month rate": (
+            "How much prices have risen compared to the same month last year. "
+            "E.g. a rate of 5% means a £1.00 item last year costs £1.05 today."
+        ),
+        "Bank of England 2% target": (
+            "The UK government set a target of 2% annual inflation. Below 2% the "
+            "Bank may cut interest rates to stimulate spending; above 2% it may "
+            "raise rates to cool price rises (which also raises mortgage costs)."
+        ),
+        "CPIH 12-month rate": (
+            "Same as CPI rate but also includes owner-occupier housing costs "
+            "like mortgage interest payments."
+        ),
+        "RPI 12-month rate": (
+            "An older method of measuring inflation. Generally slightly higher than CPI "
+            "because of differences in the maths and the items included."
+        ),
+        "Seasonally adjusted": (
+            "Removes predictable seasonal patterns (e.g. prices always rise before "
+            "Christmas) so you can see the underlying trend more clearly."
+        ),
+    })
+
+
+# ===========================================================================
+# HOUSING TAB
+# ===========================================================================
 with tab_hpi:
-    st.header("House prices")
+    st.header("House Prices (HPI)")
+    st.markdown(
+        "The **UK House Price Index** tracks the average price paid for homes across "
+        "the country and its regions, published monthly by the ONS. "
+        "Prices have risen faster than wages for decades — making it harder for "
+        "first-time buyers to get on the property ladder."
+    )
+
     df = fetch_hpi()
     if df.empty:
         st.info("No HPI data yet.")
     else:
         regions = sorted(df["region_name"].dropna().unique().tolist())
-        region = st.selectbox("Region", regions, index=regions.index("United Kingdom") if "United Kingdom" in regions else 0)
+        default_region = "United Kingdom" if "United Kingdom" in regions else regions[0]
+        region   = st.selectbox(
+            "Region",
+            regions,
+            index=regions.index(default_region),
+        )
         selected = df[df["region_name"] == region].sort_values("date")
+
+        years = _time_range_selector("hpi")
 
         col1, col2 = st.columns(2)
         with col1:
             st.plotly_chart(
                 line_chart(
                     selected, x="date", y="average_price",
-                    title=f"Average price — {region}", y_label="£",
+                    title=f"Average price — {region}",
+                    y_label="£",
+                    years=years,
                 ),
                 use_container_width=True,
             )
@@ -159,49 +360,122 @@ with tab_hpi:
             st.plotly_chart(
                 line_chart(
                     selected, x="date", y="annual_change_pct",
-                    title=f"Annual change — {region}", y_label="% YoY",
+                    title=f"Annual % change — {region}",
+                    y_label="% per year",
+                    years=years,
+                    reference_line=0.0,
+                    reference_label="0% (no change)",
                 ),
                 use_container_width=True,
             )
+
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
 
-# ----- Wages ---------------------------------------------------------------
+    _glossary({
+        "House Price Index (HPI)": (
+            "Tracks the average price paid for residential properties in England, "
+            "Wales, Scotland and Northern Ireland. Based on mortgage and cash "
+            "transaction data registered with HM Land Registry."
+        ),
+        "Average price": (
+            "The mean price paid across all property types (detached, semi-detached, "
+            "terraced, and flats). Includes both new builds and existing homes."
+        ),
+        "Annual % change": (
+            "How much the average price has changed compared to the same month "
+            "last year. Positive = prices rose; negative = prices fell."
+        ),
+        "Monthly % change (seasonally adjusted)": (
+            "Month-on-month price change with seasonal patterns removed. "
+            "Useful for spotting short-term momentum in the market."
+        ),
+        "Index value": (
+            "Like CPI, prices are set to 100 in a base year. An index of 150 "
+            "means house prices are 50% higher than the base year."
+        ),
+    })
+
+
+# ===========================================================================
+# WAGES TAB
+# ===========================================================================
 with tab_wages:
     st.header("Wages")
+    st.markdown(
+        "Average Weekly Earnings (AWE) measures what employees are paid on average "
+        "each week across Great Britain. The key question is whether wages are "
+        "rising **faster or slower than inflation** — only real wage growth "
+        "means workers are genuinely better off."
+    )
+
     df = fetch_wages()
     if df.empty:
         st.info("No wages data yet.")
     else:
         options = _series_options(df, "series_id", "series_name")
-        choice = st.selectbox("Series", list(options.keys()), key="wages_select")
+        choice  = st.selectbox("Series", list(options.keys()), key="wages_select")
         selected = df[df["series_id"] == options[choice]].sort_values("date")
+
+        years = _time_range_selector("wages")
 
         st.plotly_chart(
             line_chart(
                 selected, x="date", y="value",
-                title=f"{choice}", y_label="£",
+                title=choice,
+                y_label="£ per week",
+                years=years,
             ),
             use_container_width=True,
         )
+
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
 
-# ----- Forecasts -----------------------------------------------------------
+    _glossary({
+        "Average Weekly Earnings (AWE)": (
+            "The mean amount earned per week by employees in Great Britain, "
+            "including bonuses. Published monthly by the ONS from employer payroll data."
+        ),
+        "Nominal wages": (
+            "The actual pound amount paid — not adjusted for inflation. "
+            "Nominal wages can rise while you still feel poorer if prices rise faster."
+        ),
+        "Real wages": (
+            "Wages adjusted for inflation. If nominal wages rise 3% but inflation "
+            "is 5%, real wages have fallen by 2% — you can buy less with your pay."
+        ),
+        "Total pay vs regular pay": (
+            "Total pay includes bonuses; regular pay excludes them. "
+            "Regular pay is a better guide to underlying wage trends because "
+            "bonuses can spike or collapse in any given month."
+        ),
+        "Seasonally adjusted (sa)": (
+            "Removes predictable seasonal swings (e.g. high bonuses in December) "
+            "so the underlying trend is clearer."
+        ),
+        "GB (Great Britain)": (
+            "England, Scotland, and Wales. Does not include Northern Ireland, "
+            "which has separate labour market statistics."
+        ),
+    })
+
+
+# ===========================================================================
+# FORECASTS TAB
+# ===========================================================================
 with tab_forecast:
     st.header("Forecasts")
     st.markdown(
-        "Predictions from a per-series ARIMA model fit on all available history. "
-        "The shaded band is the 95% confidence interval — wider bands mean less "
-        "confident predictions, not bigger predicted moves."
+        "Predictions for the next 6 months from an **ARIMA model** trained on all "
+        "available history for each series. The shaded band is the **95% confidence "
+        "interval** — the model is 95% sure the actual value will land inside it. "
+        "Wider bands mean less certainty, not bigger predicted moves."
     )
 
-    # Same set the forecast Lambda runs on. Hard-coded here (rather than read
-    # from the forecasts table) so the dropdown still works on a fresh DB
-    # before the first forecast run completes.
     FORECAST_PICKS = [
-        ("cpi",   "D7BT", "cpi_observations",   "CPIH 12-mo rate"),
-        ("cpi",   "D7G7", "cpi_observations",   "CPI 12-mo rate"),
+        ("cpi",   "D7BT", "cpi_observations",   "CPI All Items Index (2015=100)"),
+        ("cpi",   "D7G7", "cpi_observations",   "CPI 12-month inflation rate"),
         ("wages", "KAB9", "wages_observations", "Average weekly earnings — total pay"),
     ]
     labels = {f"{label} ({sid})": (ds, sid, table) for ds, sid, table, label in FORECAST_PICKS}
@@ -209,7 +483,10 @@ with tab_forecast:
     dataset_id, series_id, _ = labels[choice]
 
     forecast_df = fetch_latest_forecast(dataset_id, series_id)
-    history_df = fetch_cpi(series_id=series_id) if dataset_id == "cpi" else fetch_wages(series_id=series_id)
+    history_df  = (
+        fetch_cpi(series_id=series_id) if dataset_id == "cpi"
+        else fetch_wages(series_id=series_id)
+    )
 
     if history_df.empty:
         st.info("No history yet for this series.")
@@ -224,12 +501,16 @@ with tab_forecast:
         )
     else:
         as_of = forecast_df["forecast_date"].iloc[0]
-        as_of_str = as_of.strftime("%d %B %Y").lstrip("0") if hasattr(as_of, "strftime") else str(as_of)
+        as_of_str = (
+            as_of.strftime("%d %B %Y").lstrip("0")
+            if hasattr(as_of, "strftime") else str(as_of)
+        )
         st.caption(f"Forecast computed on {as_of_str}.")
         st.plotly_chart(
             forecast_overlay_chart(
                 history_df, forecast_df,
                 title=choice, y_label="Value",
+                years=10,
             ),
             use_container_width=True,
         )
@@ -238,3 +519,21 @@ with tab_forecast:
                 forecast_df[["target_date", "value", "lower_bound", "upper_bound", "model_name"]],
                 use_container_width=True, hide_index=True,
             )
+
+    _glossary({
+        "ARIMA model": (
+            "A statistical model that learns patterns in past data (trends and "
+            "seasonality) and projects them forward. Used widely in economics and "
+            "finance for short-term forecasting."
+        ),
+        "95% confidence interval": (
+            "If we ran this forecast 100 times with slightly different assumptions, "
+            "the actual value would fall inside the shaded band 95 times. "
+            "The wider the band, the more uncertain the forecast."
+        ),
+        "Forecast vs prediction": (
+            "A forecast is not a guarantee — it is the model's best guess based "
+            "on past patterns. Unexpected events (recessions, pandemics, policy "
+            "changes) can make any forecast wrong very quickly."
+        ),
+    })
