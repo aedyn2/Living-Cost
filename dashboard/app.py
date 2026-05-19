@@ -44,6 +44,60 @@ st.caption(
     "Updated automatically each month when ONS publishes new figures."
 )
 
+# ---------------------------------------------------------------------------
+# Sidebar — global controls, persist across all tabs
+# ---------------------------------------------------------------------------
+with st.sidebar:
+    st.header("⚙️ Controls")
+    st.markdown("Settings apply to all charts across every tab.")
+
+    # Time range
+    st.subheader("Time range")
+    _range_labels = {"1 year": 1, "5 years": 5, "10 years": 10, "20 years": 20, "All history": None}
+    _range_default = "10 years"
+    sb_range = st.radio(
+        "Show data for",
+        list(_range_labels.keys()),
+        index=list(_range_labels.keys()).index(_range_default),
+        key="sb_range_radio",
+        label_visibility="collapsed",
+    )
+    sb_years: int | None = _range_labels[sb_range]
+
+    # Smoothing
+    st.subheader("Chart smoothing")
+    sb_smooth: bool = st.toggle(
+        "12-month rolling average",
+        value=False,
+        key="sb_smooth_toggle",
+        help=(
+            "Smooths out month-to-month noise so the underlying trend "
+            "is easier to see. Raw data is still shown in the 'Raw data' expanders."
+        ),
+    )
+
+    # Housing region
+    st.subheader("Housing region")
+    _all_hpi_regions = fetch_hpi()
+    if not _all_hpi_regions.empty:
+        _regions = sorted(_all_hpi_regions["region_name"].dropna().unique().tolist())
+        sb_region: str = st.selectbox(
+            "Region",
+            _regions,
+            index=_regions.index("United Kingdom") if "United Kingdom" in _regions else 0,
+            key="sb_region_select",
+            label_visibility="collapsed",
+        )
+    else:
+        sb_region = "United Kingdom"
+
+    st.divider()
+    st.caption(
+        "📅 Data updates automatically on the 25th of each month "
+        "when ONS publishes new figures."
+    )
+    st.caption("Source: [Office for National Statistics](https://www.ons.gov.uk)")
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -222,7 +276,7 @@ with tab_overview:
     st.divider()
 
     # --- Overview chart -----------------------------------------------------
-    st.subheader("CPI — all tracked series (last 10 years)")
+    st.subheader("CPI — all tracked series")
     if not cpi_all.empty:
         st.plotly_chart(
             multi_series_chart(
@@ -230,7 +284,7 @@ with tab_overview:
                 x="date", y="value", series_col="series_name",
                 title="",
                 y_label="Value",
-                years=10,
+                years=sb_years,
             ),
             use_container_width=True,
         )
@@ -280,16 +334,13 @@ with tab_cpi:
         choice  = st.selectbox("Series", list(options.keys()), key="cpi_select")
         selected = df[df["series_id"] == options[choice]].sort_values("date")
 
-        years = _time_range_selector("cpi")
-
         # Show the 2% target line only for the 12-month rate series.
         is_rate_series = "12-month" in choice.lower() or "rate" in choice.lower()
         ref_line  = 2.0 if is_rate_series else None
         ref_label = "Bank of England 2% target" if is_rate_series else None
 
-        smooth = st.checkbox("Show 12-month rolling average (smooths out noise)", key="cpi_smooth")
         plot_df = selected.copy()
-        if smooth:
+        if sb_smooth:
             plot_df["value"] = plot_df["value"].rolling(12, min_periods=6).mean()
 
         st.plotly_chart(
@@ -297,7 +348,7 @@ with tab_cpi:
                 plot_df, x="date", y="value",
                 title=choice,
                 y_label="%" if is_rate_series else "Index value",
-                years=years,
+                years=sb_years,
                 reference_line=ref_line,
                 reference_label=ref_label,
             ),
@@ -396,26 +447,17 @@ with tab_hpi:
         "first-time buyers to get on the property ladder."
     )
 
-    df = fetch_hpi()
+    df = _all_hpi_regions  # already fetched for the sidebar
     if df.empty:
         st.info("No HPI data yet.")
     else:
-        regions = sorted(df["region_name"].dropna().unique().tolist())
-        default_region = "United Kingdom" if "United Kingdom" in regions else regions[0]
-        region   = st.selectbox(
-            "Region",
-            regions,
-            index=regions.index(default_region),
-        )
+        region   = sb_region
+        st.caption(f"Showing data for **{region}** — change region in the sidebar ←")
         selected = df[df["region_name"] == region].sort_values("date")
 
-        years = _time_range_selector("hpi")
-
-        smooth_hpi = st.checkbox("Show 12-month rolling average", key="hpi_smooth")
-
-        price_series = selected["average_price"].copy()
+        price_series  = selected["average_price"].copy()
         change_series = selected["annual_change_pct"].copy()
-        if smooth_hpi:
+        if sb_smooth:
             price_series  = price_series.rolling(12, min_periods=6).mean()
             change_series = change_series.rolling(12, min_periods=6).mean()
         plot_selected = selected.copy()
@@ -429,7 +471,7 @@ with tab_hpi:
                     plot_selected, x="date", y="average_price",
                     title=f"Average price — {region}",
                     y_label="£",
-                    years=years,
+                    years=sb_years,
                 ),
                 use_container_width=True,
             )
@@ -439,7 +481,7 @@ with tab_hpi:
                     plot_selected, x="date", y="annual_change_pct",
                     title=f"Annual % change — {region}",
                     y_label="% per year",
-                    years=years,
+                    years=sb_years,
                     reference_line=0.0,
                     reference_label="0% (no change)",
                 ),
@@ -454,8 +496,7 @@ with tab_hpi:
         "roughly **twice** the North East and Wales. Select what to compare:"
     )
 
-    all_hpi = fetch_hpi()
-    if not all_hpi.empty:
+    if not _all_hpi_regions.empty:
         region_metric = st.radio(
             "Compare by",
             ["Average price (£)", "Annual change (%)", "Monthly change (%)"],
@@ -470,7 +511,7 @@ with tab_hpi:
 
         st.plotly_chart(
             regional_bar_chart(
-                all_hpi,
+                _all_hpi_regions,
                 metric=metric_col[0],
                 title=f"{region_metric} by region — latest month",
                 y_label=metric_col[1],
@@ -494,12 +535,11 @@ with tab_hpi:
     hpi_for_affordability   = fetch_hpi(region_name="United Kingdom")
 
     if not wages_for_affordability.empty and not hpi_for_affordability.empty:
-        afford_years = _time_range_selector("afford")
         st.plotly_chart(
             affordability_chart(
                 hpi_for_affordability,
                 wages_for_affordability,
-                years=afford_years,
+                years=sb_years,
             ),
             use_container_width=True,
         )
@@ -568,14 +608,13 @@ with tab_hpi:
         st.info(f"**{verdict}** — {verdict_detail}")
 
         # Historical chart.
-        mort_years = _time_range_selector("mortgage")
         st.plotly_chart(
             mortgage_history_chart(
                 mort_hpi, mort_wages,
                 deposit_pct=deposit_pct,
                 annual_rate_pct=annual_rate,
                 term_years=term_years,
-                years=mort_years,
+                years=sb_years,
             ),
             use_container_width=True,
         )
@@ -632,11 +671,8 @@ with tab_wages:
         choice  = st.selectbox("Series", list(options.keys()), key="wages_select")
         selected = df[df["series_id"] == options[choice]].sort_values("date")
 
-        years = _time_range_selector("wages")
-        smooth_wages = st.checkbox("Show 12-month rolling average", key="wages_smooth")
-
         plot_wages = selected.copy()
-        if smooth_wages:
+        if sb_smooth:
             plot_wages["value"] = plot_wages["value"].rolling(12, min_periods=6).mean()
 
         st.plotly_chart(
@@ -644,7 +680,7 @@ with tab_wages:
                 plot_wages, x="date", y="value",
                 title=choice,
                 y_label="£ per week",
-                years=years,
+                years=sb_years,
             ),
             use_container_width=True,
         )
@@ -678,7 +714,6 @@ with tab_wages:
         nom_sorted["wage_growth"] = nom_sorted["value"].pct_change(12) * 100
         nom_sorted = nom_sorted.dropna(subset=["wage_growth"])
 
-        overlay_years = _time_range_selector("wages_overlay")
         st.plotly_chart(
             dual_axis_chart(
                 nom_sorted, cpi_rate,
@@ -692,7 +727,7 @@ with tab_wages:
                 y_label_right="CPI %",
                 color_left="#2ca02c",   # green for wages
                 color_right="#d62728",  # brick red for inflation
-                years=overlay_years,
+                years=sb_years,
             ),
             use_container_width=True,
         )
