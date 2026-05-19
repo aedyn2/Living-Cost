@@ -172,6 +172,133 @@ def multi_series_chart(
     return fig
 
 
+def regional_bar_chart(
+    df: pd.DataFrame,
+    *,
+    metric: str = "average_price",
+    title: str = "Average house price by region (latest month)",
+    y_label: str = "£",
+) -> go.Figure:
+    """
+    Horizontal bar chart ranking all regions by the latest value of `metric`.
+
+    Makes it immediately obvious how regions compare — e.g. London vs
+    North East — without the user having to switch the dropdown repeatedly.
+    """
+    if df.empty:
+        return go.Figure()
+
+    df = df.copy()
+    df["date"] = pd.to_datetime(df["date"])
+
+    # Latest available month per region.
+    latest = (
+        df.sort_values("date")
+        .groupby("region_name", as_index=False)
+        .last()
+    )
+    latest = latest.dropna(subset=[metric])
+    latest = latest.sort_values(metric, ascending=True)  # ascending → highest at top
+
+    # Colour bars by value: green (low) → red (high) for prices;
+    # flip for annual change (negative = green).
+    vals = latest[metric].tolist()
+    if metric == "annual_change_pct":
+        colors = [
+            "#d62728" if v > 5 else "#ff7f0e" if v > 0 else "#2ca02c"
+            for v in vals
+        ]
+    else:
+        # Prices: colour by quartile.
+        q1, q3 = pd.Series(vals).quantile(0.25), pd.Series(vals).quantile(0.75)
+        colors = [
+            "#d62728" if v >= q3 else "#ff7f0e" if v >= q1 else "#2ca02c"
+            for v in vals
+        ]
+
+    fig = go.Figure(go.Bar(
+        x=vals,
+        y=latest["region_name"].tolist(),
+        orientation="h",
+        marker_color=colors,
+        hovertemplate=(
+            "<b>%{y}</b><br>"
+            + (f"£%{{x:,.0f}}" if y_label == "£" else "%{x:,.1f}%")
+            + "<extra></extra>"
+        ),
+    ))
+
+    fig.update_layout(
+        title=title,
+        xaxis_title=y_label,
+        margin={"l": 160, "r": 20, "t": 50, "b": 40},
+        height=420,
+    )
+    return fig
+
+
+def cumulative_inflation_chart(
+    cpi_df: pd.DataFrame,
+    *,
+    start_year: int,
+    amount: float = 100.0,
+) -> go.Figure:
+    """
+    Show the real value of `amount` pounds over time, starting from
+    January of `start_year`, using the CPI All Items index (D7BT).
+
+    A value of £100 in 2000 shown as ~£165 in 2024 means the same
+    basket of goods that cost £100 in 2000 costs £165 today.
+    """
+    if cpi_df.empty:
+        return go.Figure()
+
+    df = cpi_df[cpi_df["series_id"] == "D7BT"].copy()
+    df["date"] = pd.to_datetime(df["date"])
+    df = df.sort_values("date")
+
+    # Find the index value at the start date.
+    start_rows = df[df["date"].dt.year == start_year]
+    if start_rows.empty:
+        return go.Figure()
+
+    base_index = start_rows.iloc[0]["value"]
+    df = df[df["date"].dt.year >= start_year].copy()
+    df["real_value"] = amount * (df["value"] / base_index)
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=df["date"],
+        y=df["real_value"],
+        mode="lines",
+        fill="tozeroy",
+        fillcolor="rgba(31, 119, 180, 0.1)",
+        line={"color": HISTORY_COLOR, "width": 2},
+        hovertemplate="%{x|%b %Y}<br>£%{y:,.2f}<extra></extra>",
+        name="Equivalent value today",
+    ))
+
+    # Reference line at the original amount.
+    fig.add_hline(
+        y=amount,
+        line_dash="dash",
+        line_color="rgba(150,150,150,0.7)",
+        line_width=1.5,
+        annotation_text=f"Original £{amount:,.0f}",
+        annotation_position="bottom right",
+        annotation_font_size=11,
+    )
+
+    fig.update_layout(
+        title=f"What £{amount:,.0f} from {start_year} is worth in today's prices",
+        xaxis_title="Date",
+        yaxis_title="Equivalent £ (today's money)",
+        margin={"l": 50, "r": 20, "t": 50, "b": 40},
+        hovermode="x unified",
+    )
+    return fig
+
+
 def dual_axis_chart(
     df_left: pd.DataFrame,
     df_right: pd.DataFrame,

@@ -12,7 +12,15 @@ from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
-from charts import affordability_chart, dual_axis_chart, forecast_overlay_chart, line_chart, multi_series_chart
+from charts import (
+    affordability_chart,
+    cumulative_inflation_chart,
+    dual_axis_chart,
+    forecast_overlay_chart,
+    line_chart,
+    multi_series_chart,
+    regional_bar_chart,
+)
 from db import (
     fetch_cpi,
     fetch_hpi,
@@ -278,9 +286,14 @@ with tab_cpi:
         ref_line  = 2.0 if is_rate_series else None
         ref_label = "Bank of England 2% target" if is_rate_series else None
 
+        smooth = st.checkbox("Show 12-month rolling average (smooths out noise)", key="cpi_smooth")
+        plot_df = selected.copy()
+        if smooth:
+            plot_df["value"] = plot_df["value"].rolling(12, min_periods=6).mean()
+
         st.plotly_chart(
             line_chart(
-                selected, x="date", y="value",
+                plot_df, x="date", y="value",
                 title=choice,
                 y_label="%" if is_rate_series else "Index value",
                 years=years,
@@ -292,6 +305,58 @@ with tab_cpi:
 
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
+
+    # --- Cumulative inflation calculator ------------------------------------
+    st.divider()
+    st.subheader("🧮 Inflation calculator")
+    st.markdown(
+        "How much has inflation eaten into the value of money? "
+        "Enter a starting year and amount to see what it is worth in today's prices."
+    )
+
+    cpi_index = fetch_cpi(series_id="D7BT")
+    if not cpi_index.empty:
+        cpi_index["date"] = pd.to_datetime(cpi_index["date"])
+        available_years = sorted(cpi_index["date"].dt.year.unique().tolist())
+
+        calc_col1, calc_col2 = st.columns([1, 2])
+        with calc_col1:
+            start_year = st.selectbox(
+                "Starting year", available_years,
+                index=available_years.index(2000) if 2000 in available_years else 0,
+                key="calc_year",
+            )
+            amount = st.number_input(
+                "Amount (£)", min_value=1.0, max_value=1_000_000.0,
+                value=100.0, step=10.0, key="calc_amount",
+            )
+
+            # Calculate and show the result as a big number.
+            base_rows = cpi_index[cpi_index["date"].dt.year == start_year]
+            latest_rows = cpi_index.sort_values("date")
+            if not base_rows.empty and not latest_rows.empty:
+                base_val   = base_rows.iloc[0]["value"]
+                latest_val = latest_rows.iloc[-1]["value"]
+                equiv      = amount * (latest_val / base_val)
+                pct_change = ((latest_val / base_val) - 1) * 100
+                latest_month = latest_rows.iloc[-1]["date"]
+
+                st.metric(
+                    label=f"£{amount:,.0f} in {start_year} is worth…",
+                    value=f"£{equiv:,.2f}",
+                    delta=f"+{pct_change:.1f}% cumulative inflation",
+                    help=f"In {latest_month:%B %Y} prices.",
+                )
+                st.caption(
+                    f"Prices are **{pct_change:.0f}% higher** than in {start_year}. "
+                    f"Something that cost £{amount:,.0f} then costs £{equiv:,.0f} now."
+                )
+
+        with calc_col2:
+            st.plotly_chart(
+                cumulative_inflation_chart(cpi_index, start_year=start_year, amount=amount),
+                use_container_width=True,
+            )
 
     _glossary({
         "CPI 12-month rate": (
@@ -345,11 +410,22 @@ with tab_hpi:
 
         years = _time_range_selector("hpi")
 
+        smooth_hpi = st.checkbox("Show 12-month rolling average", key="hpi_smooth")
+
+        price_series = selected["average_price"].copy()
+        change_series = selected["annual_change_pct"].copy()
+        if smooth_hpi:
+            price_series  = price_series.rolling(12, min_periods=6).mean()
+            change_series = change_series.rolling(12, min_periods=6).mean()
+        plot_selected = selected.copy()
+        plot_selected["average_price"]    = price_series
+        plot_selected["annual_change_pct"] = change_series
+
         col1, col2 = st.columns(2)
         with col1:
             st.plotly_chart(
                 line_chart(
-                    selected, x="date", y="average_price",
+                    plot_selected, x="date", y="average_price",
                     title=f"Average price — {region}",
                     y_label="£",
                     years=years,
@@ -359,7 +435,7 @@ with tab_hpi:
         with col2:
             st.plotly_chart(
                 line_chart(
-                    selected, x="date", y="annual_change_pct",
+                    plot_selected, x="date", y="annual_change_pct",
                     title=f"Annual % change — {region}",
                     y_label="% per year",
                     years=years,
@@ -368,6 +444,38 @@ with tab_hpi:
                 ),
                 use_container_width=True,
             )
+
+    # --- Regional comparison ------------------------------------------------
+    st.divider()
+    st.subheader("📍 How do regions compare?")
+    st.markdown(
+        "The UK housing market is deeply unequal. London and the South East cost "
+        "roughly **twice** the North East and Wales. Select what to compare:"
+    )
+
+    all_hpi = fetch_hpi()
+    if not all_hpi.empty:
+        region_metric = st.radio(
+            "Compare by",
+            ["Average price (£)", "Annual change (%)", "Monthly change (%)"],
+            horizontal=True,
+            key="region_metric",
+        )
+        metric_col = {
+            "Average price (£)":    ("average_price",     "£"),
+            "Annual change (%)":    ("annual_change_pct", "%"),
+            "Monthly change (%)":   ("monthly_change_pct","% monthly"),
+        }[region_metric]
+
+        st.plotly_chart(
+            regional_bar_chart(
+                all_hpi,
+                metric=metric_col[0],
+                title=f"{region_metric} by region — latest month",
+                y_label=metric_col[1],
+            ),
+            use_container_width=True,
+        )
 
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
@@ -443,10 +551,15 @@ with tab_wages:
         selected = df[df["series_id"] == options[choice]].sort_values("date")
 
         years = _time_range_selector("wages")
+        smooth_wages = st.checkbox("Show 12-month rolling average", key="wages_smooth")
+
+        plot_wages = selected.copy()
+        if smooth_wages:
+            plot_wages["value"] = plot_wages["value"].rolling(12, min_periods=6).mean()
 
         st.plotly_chart(
             line_chart(
-                selected, x="date", y="value",
+                plot_wages, x="date", y="value",
                 title=choice,
                 y_label="£ per week",
                 years=years,
