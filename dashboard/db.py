@@ -35,7 +35,6 @@ import pandas as pd
 import requests
 import streamlit as st
 
-
 CACHE_TTL_SECONDS = 60 * 60  # 1 hour — data updates monthly
 
 # Supabase/PostgREST caps responses at 1000 rows by default. All three
@@ -135,21 +134,21 @@ def _request(table: str, params: dict[str, str]) -> list[dict[str, Any]]:
             headers=headers,
             timeout=15,
         )
-    except requests.exceptions.ConnectionError:
+    except requests.exceptions.ConnectionError as exc:
         raise DataFetchError(
             "Could not connect to the database — check your internet connection.",
             detail=f"Connection error while fetching table '{table}'.",
-        )
-    except requests.exceptions.Timeout:
+        ) from exc
+    except requests.exceptions.Timeout as exc:
         raise DataFetchError(
             "The database request timed out — Supabase may be under load.",
             detail=f"Timeout after 15 s fetching table '{table}'.",
-        )
+        ) from exc
     except requests.exceptions.RequestException as exc:
         raise DataFetchError(
             "An unexpected network error occurred.",
             detail=str(exc),
-        )
+        ) from exc
 
     if response.status_code == 401:
         raise DataFetchError(

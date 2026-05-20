@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "dashboard"))
 
 import db  # noqa: E402
 from db import (  # noqa: E402
+    DataFetchError,
     _build_params,
     _config,
     fetch_cpi,
@@ -58,7 +59,7 @@ class TestConfig:
 
     def test_raises_when_missing(self, monkeypatch):
         monkeypatch.delenv("SUPABASE_URL", raising=False)
-        with pytest.raises(RuntimeError, match="SUPABASE_URL"):
+        with pytest.raises(DataFetchError, match="not configured"):
             _config()
 
 

@@ -38,11 +38,36 @@ st.set_page_config(
     layout="wide",
 )
 
-st.title("UK Cost of Living")
-st.caption(
-    "Inflation, housing, and wages data from the Office for National Statistics. "
-    "Updated automatically each month when ONS publishes new figures."
+st.title("UK Cost of Living Dashboard")
+st.markdown(
+    "How much more does life cost than it did 5 years ago? Can people still afford to buy a home? "
+    "Are wages keeping up with rising prices? This dashboard pulls together the three headline "
+    "datasets the ONS publishes every month — **inflation, house prices, and wages** — "
+    "so you can explore the answers yourself, without needing an economics degree."
 )
+
+_intro_cpi, _intro_hpi, _intro_wages, _intro_fc = st.columns(4)
+_intro_cpi.info(
+    "📈 **Inflation (CPI)**  \n"
+    "Track how prices have risen over time and find out what a sum of money from any "
+    "past year is worth in today's money."
+)
+_intro_hpi.info(
+    "🏠 **Housing (HPI)**  \n"
+    "See average house prices by region, how affordability has changed, and what a "
+    "mortgage would cost as a share of take-home pay."
+)
+_intro_wages.info(
+    "💷 **Wages**  \n"
+    "Explore average weekly earnings and compare wage growth directly against "
+    "inflation to see whether workers are genuinely better off."
+)
+_intro_fc.info(
+    "🔮 **Forecasts**  \n"
+    "Six-month ARIMA model predictions for key series, with 95 % confidence "
+    "bands so you can see how certain (or uncertain) the outlook is."
+)
+st.divider()
 
 # ---------------------------------------------------------------------------
 # Sidebar — global controls, persist across all tabs
@@ -131,7 +156,7 @@ def _time_range_selector(key: str) -> int | None:
         st.session_state[f"_range_{key}"] = default
 
     cols = st.columns(len(labels) + 6)  # left-align buttons
-    for i, (label, val) in enumerate(zip(labels, values)):
+    for i, (label, _val) in enumerate(zip(labels, values, strict=False)):
         is_active = st.session_state[f"_range_{key}"] == i
         if cols[i].button(
             label,
@@ -187,6 +212,19 @@ def _glossary(terms: dict[str, str]) -> None:
 def _show_fetch_error(message: str) -> None:
     """Render a friendly error banner for a failed data fetch."""
     st.error(f"⚠️ {message}")
+
+
+def _download_btn(csv_data: str, filename: str, key: str, label: str = "⬇️ Download CSV") -> None:
+    """Render a right-aligned, compact download button below a chart."""
+    _, btn_col = st.columns([5, 1])
+    btn_col.download_button(
+        label,
+        data=csv_data,
+        file_name=filename,
+        mime="text/csv",
+        key=key,
+        use_container_width=True,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -298,13 +336,8 @@ with tab_overview:
             ),
             use_container_width=True,
         )
-        st.download_button(
-            "⬇️ Download CPI data (CSV)",
-            data=cpi_all.to_csv(index=False),
-            file_name="cpi_all_series.csv",
-            mime="text/csv",
-            key="dl_overview_cpi",
-        )
+        _download_btn(cpi_all.to_csv(index=False), "cpi_all_series.csv", "dl_overview_cpi",
+                      "⬇️ Download CPI data (CSV)")
 
     _glossary({
         "CPI (Consumer Prices Index)": (
@@ -373,13 +406,7 @@ with tab_cpi:
             ),
             use_container_width=True,
         )
-        st.download_button(
-            "⬇️ Download CSV",
-            data=selected.to_csv(index=False),
-            file_name=f"cpi_{options[choice]}.csv",
-            mime="text/csv",
-            key="dl_cpi_series",
-        )
+        _download_btn(selected.to_csv(index=False), f"cpi_{options[choice]}.csv", "dl_cpi_series")
 
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
@@ -437,13 +464,8 @@ with tab_cpi:
                 cumulative_inflation_chart(cpi_index, start_year=start_year, amount=amount),
                 use_container_width=True,
             )
-            st.download_button(
-                "⬇️ Download CPI index (CSV)",
-                data=cpi_index.to_csv(index=False),
-                file_name="cpi_d7bt_index.csv",
-                mime="text/csv",
-                key="dl_cpi_calculator",
-            )
+            _download_btn(cpi_index.to_csv(index=False), "cpi_d7bt_index.csv", "dl_cpi_calculator",
+                          "⬇️ Download CPI index (CSV)")
 
     _glossary({
         "CPI 12-month rate": (
@@ -522,13 +544,9 @@ with tab_hpi:
                 ),
                 use_container_width=True,
             )
-        st.download_button(
-            f"⬇️ Download {region} HPI data (CSV)",
-            data=selected.to_csv(index=False),
-            file_name=f"hpi_{region.lower().replace(' ', '_')}.csv",
-            mime="text/csv",
-            key="dl_hpi_region",
-        )
+        _download_btn(selected.to_csv(index=False),
+                      f"hpi_{region.lower().replace(' ', '_')}.csv", "dl_hpi_region",
+                      f"⬇️ Download {region} HPI data (CSV)")
 
     # --- Regional comparison ------------------------------------------------
     st.divider()
@@ -560,13 +578,8 @@ with tab_hpi:
             ),
             use_container_width=True,
         )
-        st.download_button(
-            "⬇️ Download all regions HPI data (CSV)",
-            data=_all_hpi_regions.to_csv(index=False),
-            file_name="hpi_all_regions.csv",
-            mime="text/csv",
-            key="dl_hpi_regional",
-        )
+        _download_btn(_all_hpi_regions.to_csv(index=False), "hpi_all_regions.csv", "dl_hpi_regional",
+                      "⬇️ Download all regions HPI data (CSV)")
 
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
@@ -599,13 +612,8 @@ with tab_hpi:
             wages_for_affordability[["date", "value"]].rename(columns={"value": "avg_weekly_wages"}),
             on="date", how="inner",
         )
-        st.download_button(
-            "⬇️ Download affordability data (CSV)",
-            data=_aff_download.to_csv(index=False),
-            file_name="affordability_hpi_wages.csv",
-            mime="text/csv",
-            key="dl_affordability",
-        )
+        _download_btn(_aff_download.to_csv(index=False), "affordability_hpi_wages.csv",
+                      "dl_affordability", "⬇️ Download affordability data (CSV)")
     else:
         st.info("Affordability chart requires both HPI and wages data.")
 
@@ -688,13 +696,8 @@ with tab_hpi:
             mort_wages[["date", "value"]].rename(columns={"value": "avg_weekly_wages"}),
             on="date", how="inner",
         )
-        st.download_button(
-            "⬇️ Download mortgage data (CSV)",
-            data=_mort_download.to_csv(index=False),
-            file_name="mortgage_hpi_wages.csv",
-            mime="text/csv",
-            key="dl_mortgage",
-        )
+        _download_btn(_mort_download.to_csv(index=False), "mortgage_hpi_wages.csv",
+                      "dl_mortgage", "⬇️ Download mortgage data (CSV)")
         st.caption(
             "This chart uses the **same deposit %, interest rate, and term** you selected above, "
             "applied to the average house price and average wages at each point in history. "
@@ -763,13 +766,7 @@ with tab_wages:
             ),
             use_container_width=True,
         )
-        st.download_button(
-            "⬇️ Download CSV",
-            data=selected.to_csv(index=False),
-            file_name=f"wages_{options[choice]}.csv",
-            mime="text/csv",
-            key="dl_wages_series",
-        )
+        _download_btn(selected.to_csv(index=False), f"wages_{options[choice]}.csv", "dl_wages_series")
 
         with st.expander("Raw data"):
             st.dataframe(selected, use_container_width=True, hide_index=True)
@@ -824,13 +821,8 @@ with tab_wages:
             cpi_rate[["date", "value"]].rename(columns={"value": "cpi_rate_pct"}),
             on="date", how="inner",
         )
-        st.download_button(
-            "⬇️ Download wages vs inflation (CSV)",
-            data=_overlay_download.to_csv(index=False),
-            file_name="wages_vs_inflation.csv",
-            mime="text/csv",
-            key="dl_wages_inflation",
-        )
+        _download_btn(_overlay_download.to_csv(index=False), "wages_vs_inflation.csv",
+                      "dl_wages_inflation", "⬇️ Download wages vs inflation (CSV)")
         st.caption(
             "Both lines use the same % scale. "
             "Green above red = real wages rising. Red above green = inflation eating into pay."
@@ -928,13 +920,9 @@ with tab_forecast:
                 forecast_df[["target_date", "value", "lower_bound", "upper_bound", "model_name"]],
                 use_container_width=True, hide_index=True,
             )
-        st.download_button(
-            "⬇️ Download forecast (CSV)",
-            data=forecast_df.to_csv(index=False),
-            file_name=f"forecast_{dataset_id}_{series_id}.csv",
-            mime="text/csv",
-            key="dl_forecast",
-        )
+        _download_btn(forecast_df.to_csv(index=False),
+                      f"forecast_{dataset_id}_{series_id}.csv", "dl_forecast",
+                      "⬇️ Download forecast (CSV)")
 
     _glossary({
         "ARIMA model": (
