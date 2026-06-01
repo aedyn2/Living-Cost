@@ -13,7 +13,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.50" # any 5.50.x – 5.99.x; bumps to 6.x require an explicit upgrade
+      version = "~> 6.47" # any 5.50.x – 5.99.x; bumps to 6.x require an explicit upgrade
     }
     archive = {
       source  = "hashicorp/archive"
