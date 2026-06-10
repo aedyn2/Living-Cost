@@ -317,7 +317,7 @@ def regional_bar_chart(
         marker_color=colors,
         hovertemplate=(
             "<b>%{y}</b><br>"
-            + (f"£%{{x:,.0f}}" if y_label == "£" else "%{x:,.1f}%")
+            + ("£%{x:,.0f}" if y_label == "£" else "%{x:,.1f}%")
             + "<extra></extra>"
         ),
     ))
@@ -503,8 +503,6 @@ def affordability_chart(
             return "orange"
         return "red"
 
-    latest_ratio = plot_df["affordability"].iloc[-1] if not plot_df.empty else None
-
     fig = go.Figure()
     fig.add_trace(go.Scatter(
         x=plot_df["date"],
@@ -516,7 +514,7 @@ def affordability_chart(
     ))
 
     # Reference bands.
-    for threshold, colour, label in [
+    for _threshold, _colour, _label in [
         (5,  "rgba(44,160,44,0.08)",   "Affordable (≤5×)"),
         (8,  "rgba(255,165,0,0.08)",   "Stretched (5–8×)"),
         (999,"rgba(214,39,40,0.08)",   "Crisis (>8×)"),
