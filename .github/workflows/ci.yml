@@ -49,7 +49,7 @@ jobs:
     # would catch version drift but every Lambda + the dashboard is pinned
     # to 3.12 already — extra runs would just slow CI.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
