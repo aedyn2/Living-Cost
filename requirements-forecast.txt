@@ -12,6 +12,6 @@
 # pg8000: same Postgres driver as the loader — pure Python, tiny, idempotent.
 
 statsmodels>=0.14.0
-pandas>=2.2.0
+pandas>=3.0.2
 numpy>=1.26.0
 pg8000>=1.31.0
